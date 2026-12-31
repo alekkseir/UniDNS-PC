@@ -27,13 +27,14 @@ internal sealed partial class MainWindow
         if (closing) return;
         if (Running) { await Stop(); return; }
         if (busy) return;
-        if (WireGuardHost.Pending!=null) { Info(T("Recover VPN before starting DNS.","Сначала отключи оставшийся VPN на вкладке VPN.")); return; }
-        if (!Confirm(T("UniDNS will request administrator approval to set DNS on the main Wi-Fi or Ethernet adapter. Disconnect or Exit restores the previous settings. Closing the window keeps UniDNS in the tray. During an outage Windows may use unencrypted DNS.",
-            "UniDNS запросит права администратора для смены DNS основного адаптера Wi-Fi или Ethernet. Отключение или выход вернёт прежние настройки. Закрытие окна свернёт приложение в трей. При сбое Windows может использовать незашифрованный DNS."))) return;
+        if (prefs.Hosts.Count==0) { page=1; Render(); return; }
+        if (!Confirm(T("Use this queue for all Windows DNS queries on the main adapter? Providers see domain names and may proxy connections. Windows DNS returns during outages and on disconnect. Closing the window keeps UniDNS in the tray.",
+            "Передавать все DNS-запросы Windows на основном адаптере через эту очередь? Серверы видят домены и могут перенаправлять соединения. При сбое или отключении вернётся DNS Windows. Закрытие окна свернёт UniDNS в трей.")
+            +"\n\n"+string.Join("  →  ",prefs.Hosts))) return;
+        Save();
         cancel?.Dispose();
         cancel = new();
         var token = cancel.Token;
-        vpn=null;
         session = new(journal);
         var current = session;
         Array.Fill(siteValues,"—");
@@ -49,7 +50,7 @@ internal sealed partial class MainWindow
 
     async void Restore()
     {
-        if (busy || VpnRunning) { Info(T("Disconnect first.","Сначала отключись.")); return; }
+        if (busy) return;
         if (!Confirm(T("Stop UniDNS and recover saved adapter DNS settings? Administrator approval is required.",
             "Остановить UniDNS и вернуть сохранённые настройки DNS? Нужны права администратора."))) return;
         busy = true;
@@ -65,15 +66,18 @@ internal sealed partial class MainWindow
 
     async void CheckSites()
     {
-        if (busy) return;
+        if (busy || prefs.Hosts.Count==0) return;
+        if (Running && session?.State!=Phase.Active) return;
         busy=true;
+        siteServer=Running ? session?.Stats?.Smart : null;
+        string? selected=siteServer;
         Array.Fill(siteValues,"…");
         Refresh();
         try
         {
             using var e = new Engine(prefs,Link.Current()?.Wifi == true,journal);
-            var results = await Task.WhenAll(Preferences.Sites.Select(s => e.CheckSite(s,CancellationToken.None)));
-            results.CopyTo(siteValues,0);
+            var results = await Task.WhenAll(Preferences.Sites.Select(s => e.CheckSite(s,CancellationToken.None,selected)));
+            if (selected==siteServer) results.CopyTo(siteValues,0);
         }
         catch { Array.Fill(siteValues,"×"); }
         finally { busy=false; Refresh(); }
@@ -96,36 +100,20 @@ internal sealed partial class MainWindow
         }
         var content = editor = Stack(main);
         content.IsEnabled = !Running && !busy;
-        var publicCard = PanelCard(content,Running?12:0);
-        Add(publicCard,Label(T("Preferred public DNS","Основной публичный DNS"),18,Text,true));
-        foreach (bool wifi in new[]{true,false})
-        {
-            var choices = new StackPanel { Orientation=Orientation.Horizontal };
-            foreach (string provider in new[]{"Cloudflare","Google"})
-            {
-                bool on = (wifi ? prefs.Wifi : prefs.Ethernet) == provider;
-                Add(choices, Space(Btn(provider,() =>
-                {
-                    if (wifi) prefs.Wifi=provider; else prefs.Ethernet=provider;
-                    Changed();
-                },on?Lavender:Soft,on?Ink:Text)));
-            }
-            Add(Line(publicCard,choices,10),Label(wifi ? "Wi-Fi" : "Ethernet",15));
-        }
-        var smart = PanelCard(content);
+        var smart = PanelCard(content,Running?12:0);
         Add(smart,Label(T("Smart DNS queue","Очередь Smart DNS") + $"   {prefs.Hosts.Count}/8",18,Text,true));
-        Add(Stack(smart,9),Label(T("Optional. Each selected provider sees matching lookups and may proxy those connections. Add only hosts you trust. Presets are third-party services. The check tests encrypted DNS, not access to AI.",
-           "Выбранный сервер видит запросы к подходящим доменам и может проксировать соединения. Добавляй только доверенные серверы. Проверка подтверждает ответ DNS по TLS, доступ к ИИ проверяй отдельно."),13,Muted));
+        Add(Stack(smart,9),Label(T("The first working server handles all lookups. A backup stays active until it fails or you reconnect. Keep only providers you trust.",
+            "Первый доступный сервер обрабатывает все запросы. Резервный остаётся активным до сбоя или переподключения. Оставь только те серверы, которым доверяешь."),14,Muted));
         foreach (var host in prefs.Hosts)
         {
             var actions = new StackPanel { Orientation=Orientation.Horizontal };
             int index = prefs.Hosts.IndexOf(host);
             if (index>0) Add(actions,Space(Btn("↑",() => { prefs.Hosts.Remove(host); prefs.Hosts.Insert(index-1,host); Changed(); })));
+            if (index+1<prefs.Hosts.Count) Add(actions,Space(Btn("↓",() => { prefs.Hosts.RemoveAt(index); prefs.Hosts.Insert(index+1,host); Changed(); })));
             Add(actions,Space(Btn(T("Test","Тест"),() => Test(host,false),Soft,Mint)));
             Add(actions,Space(Btn(T("Remove","Удалить"),() =>
             {
-                if (Confirm(T($"Remove {host} from the queue? You can add it again.",$"Удалить {host} из очереди? Сервер можно добавить снова.") +
-                    (prefs.Pin==host ? T(" The Gemini pin and extended mode will be cleared."," Выбор для Gemini и расширенный режим будут сброшены.") : "")))
+                if (Confirm(T($"Remove {host} from the queue? You can add it again.",$"Удалить {host} из очереди? Сервер можно добавить снова.")))
                 { prefs.Hosts.Remove(host); Changed(); }
             },Soft,Warn)));
             Add(Line(smart,actions,10),Label($"{index+1}.   {host}",14,index==0 ? Mint:Text,true));
@@ -144,34 +132,8 @@ internal sealed partial class MainWindow
                 pick.Margin = new Thickness(0,7,7,0); Add(shortcuts,pick);
             }
         }
-        var rules=PanelCard(content);
-        Add(rules,Label(T("DNS for Gemini","DNS для Gemini"),18,Text,true));
-        Add(Stack(rules,8),Label(T("A pinned server uses public DNS as backup. ChatGPT and Claude keep the queue above.",
-            "При сбое закреплённого сервера используется публичный DNS. Для ChatGPT и Claude действует общая очередь."),13,Muted));
-        var pins=Add(rules,new WrapPanel());
-        foreach (var host in prefs.Hosts.Prepend(""))
-        {
-            bool on = host==prefs.Pin;
-            var chip=Btn(host=="" ? T("Queue order","По очереди") : host,() =>
-            {
-                if (prefs.Pin == host) return;
-                prefs.Pin=host; prefs.Extended=false; Changed();
-            },on?Lavender:Soft,on?Ink:Text,13);
-            chip.Margin=new Thickness(0,10,7,0); Add(pins,chip);
-        }
-        if (prefs.Hosts.Count>0)
-        {
-            Add(Line(rules,Btn(prefs.GoogleApis ? T("On","Вкл.") : T("Off","Выкл."),() =>
-                { prefs.GoogleApis=!prefs.GoogleApis; Changed(); },Soft,prefs.GoogleApis?Mint:Muted),13),
-                Label(T("Include five extra Google API hosts","Включить ещё пять API-доменов Google")));
-            if (prefs.Pin!="")
-                Add(Line(rules,Btn(prefs.Extended ? T("On","Вкл.") : T("Off","Выкл."),() =>
-                {
-                    if (prefs.Extended || Confirm(T($"Send other DNS lookups, including other apps and websites, to {prefs.Pin}?",
-                        $"Передавать другие DNS-запросы, включая домены других приложений и сайтов, на {prefs.Pin}?")))
-                    { prefs.Extended=!prefs.Extended; Changed(); }
-                },Soft,prefs.Extended?Mint:Muted),12),Label(T("Extended mode for other websites","Расширенный режим для остальных сайтов")));
-        }
+        Add(Stack(smart,18),Label(T("If the queue fails, UniDNS restores your previous Windows DNS settings and checks again automatically.",
+            "Если вся очередь недоступна, UniDNS вернёт прежние настройки DNS Windows и продолжит проверку."),13,Muted));
     }
 
     async void Test(string input, bool add)
@@ -234,7 +196,6 @@ internal sealed partial class MainWindow
             T($"DNS replies   {s.Requests-s.Errors}/{s.Requests}     Errors   {s.Errors}     Average   {s.Ms} ms\nCache hits   {s.Hits}     Merged   {s.Merged}     Switches   {s.Switches}",
               $"Ответы DNS   {s.Requests-s.Errors}/{s.Requests}     Ошибки   {s.Errors}     В среднем   {s.Ms} мс\nИз кеша   {s.Hits}     Объединено   {s.Merged}     Смены   {s.Switches}") +
             "\n\n"+string.Join("\n",s.Ratings);
-        if (VpnRunning) stats.Text=VpnStatus(vpn!.State)+"  ·  WireGuard";
         recording.Text=journal.Recording ? T("● Recording","● Идёт запись") : T("Recording is off","Запись выключена");
         if (s!=null && Running && session!.Started > 0)
         {
@@ -258,10 +219,11 @@ internal sealed partial class MainWindow
         var original=prefs;
         foreach (bool ru in new[]{false,true})
         {
-            prefs=new Preferences { Russian=ru,Hosts=["dns.example.org","backup.example.org"],Pin="backup.example.org",Extended=true };
-            for (page=0;page<4;page++) { Render(); UpdateLayout(); }
-            prefs.Profiles.Add(new("UniDNS-123456abcdef","Free NL"));
-            page=3; Render(); UpdateLayout();
+            prefs=new Preferences { Russian=ru };
+            for (page=0;page<3;page++) { Render(); UpdateLayout(); }
+            prefs.Hosts.Clear();
+            page=0; Render(); UpdateLayout();
+            page=1; Render(); UpdateLayout();
         }
         prefs=original;
         ExitApp();

@@ -7,7 +7,7 @@ using Microsoft.Win32.SafeHandles;
 namespace UniDNS;
 
 // The elevated process gets no shell commands or arbitrary file paths
-// from the desktop app. VPN commands use the restricted protocol in WireGuardHost.
+// from the desktop app.
 internal static class Guard
 {
     [DllImport("kernel32.dll")]
@@ -25,7 +25,7 @@ internal static class Guard
                 new DnsLease(new WindowsDns()).Restore();
                 return 0;
             }
-            if (args.Length != 3 || args[0] is not ("--guard" or "--vpn") || !int.TryParse(args[1],out var pid) ||
+            if (args.Length != 3 || args[0] != "--guard" || !int.TryParse(args[1],out var pid) ||
                 !Guid.TryParseExact(args[2],"N",out var id)) return 4;
             using var parent = Process.GetProcessById(pid);
             using var pipe = new NamedPipeClientStream(".", "UniDNS-" + id.ToString("N"), PipeDirection.InOut,
@@ -33,7 +33,7 @@ internal static class Guard
             pipe.Connect(12000);
             if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out var actual) || actual != pid ||
                 !string.Equals(parent.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) return 5;
-            return (args[0] == "--vpn" ? WireGuardHost.Watch(pipe) : Watch(pipe,parent)).GetAwaiter().GetResult();
+            return Watch(pipe,parent).GetAwaiter().GetResult();
         }
         catch { return 2; }
         finally { mutex.ReleaseMutex(); }
@@ -103,17 +103,9 @@ internal sealed class GuardClient : IAsyncDisposable
     [DllImport("kernel32.dll")]
     static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint id);
 
-    public async Task<string> Request(string text, int seconds=30)
+    public async Task Start(CancellationToken ct)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
-        await writer!.WriteLineAsync(text.AsMemory(),timeout.Token);
-        return await reader!.ReadLineAsync(timeout.Token) ?? throw new IOException();
-    }
-
-    public async Task Start(CancellationToken ct, bool vpn = false)
-    {
-        string mode = vpn ? "--vpn" : "--guard";
-        process = await Task.Run(() => Launch($"{mode} {Environment.ProcessId} {id:N}"));
+        process = await Task.Run(() => Launch($"--guard {Environment.ProcessId} {id:N}"));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(15000);
         var connected = pipe.WaitForConnectionAsync(timeout.Token);

@@ -83,19 +83,79 @@ public sealed class Transport : ITransport
         throw new IOException("Bootstrap failed");
     }
 
-    public async Task<byte[]> Exchange(string server, byte[] request, CancellationToken token)
+    // One outstanding request per stream. Reuse short-lived idle TLS sessions
+    // without sharing a stream between concurrent Windows DNS requests.
+    sealed record Channel(SslStream Stream, long Expires);
+    readonly Dictionary<string, Queue<Channel>> idle = new();
+    readonly ConcurrentDictionary<string,SemaphoreSlim> lookups = new();
+    bool disposed;
+
+    Channel? Take(string server)
     {
-        if (clients.ContainsKey(server)) return await Doh(server, request, token);
-        var ips = await Bootstrap(server, token);
-        using var tcp = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
+        lock (idle)
+        {
+            ObjectDisposedException.ThrowIf(disposed,this);
+            if (idle.TryGetValue(server,out var queue))
+                while (queue.TryDequeue(out var c))
+                {
+                    if (c.Expires>Environment.TickCount64) return c;
+                    c.Stream.Dispose();
+                }
+            return null;
+        }
+    }
+
+    void Return(string server, Channel c)
+    {
+        lock (idle)
+        {
+            if (!idle.TryGetValue(server,out var queue)) idle[server]=queue=new();
+            if (disposed || queue.Count>=6 || c.Expires<=Environment.TickCount64) c.Stream.Dispose();
+            else queue.Enqueue(c);
+        }
+    }
+
+    async Task<Channel> Open(string host,CancellationToken ct)
+    {
+        var gate=lookups.GetOrAdd(host,_=>new SemaphoreSlim(1,1));
+        IPAddress[] ips;
+        await gate.WaitAsync(ct);
+        try { ips=await Bootstrap(host,ct); }
+        finally { gate.Release(); }
+        var tcp=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp) { NoDelay=true };
         try
         {
-            await tcp.ConnectAsync(ips, 853, token);
-            using var tls = new SslStream(tcp.GetStream());
-            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = server }, token);
-            return await Framing.Send(tls, request, token);
+            await tcp.ConnectAsync(ips,853,ct);
+            var tls=new SslStream(new NetworkStream(tcp,true));
+            try { await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost=host },ct); }
+            catch { tls.Dispose(); throw; }
+            return new(tls,Environment.TickCount64+60000);
         }
-        catch { bootstrap.TryRemove(server, out _); throw; }
+        catch { tcp.Dispose(); bootstrap.TryRemove(host,out _); throw; }
+    }
+
+    public async Task<byte[]> Exchange(string server, byte[] request, CancellationToken token)
+    {
+        var c=Take(server);
+        for (int attempt=0;;attempt++)
+        {
+            bool reused=c!=null;
+            c ??= await Open(server,token);
+            try
+            {
+                byte[] result=await Framing.Send(c.Stream,request,token);
+                Return(server,c);
+                return result;
+            }
+            catch (Exception ex)
+            {
+                c.Stream.Dispose();
+                if (!reused || attempt!=0 || ex is not (IOException or SocketException) || token.IsCancellationRequested)
+                    throw;
+                // The resolver may close idle TCP connections between requests.
+                c=null;
+            }
+        }
     }
 
     public static async Task<int> Website(string host, IEnumerable<IPAddress> addresses, CancellationToken ct)
@@ -110,6 +170,12 @@ public sealed class Transport : ITransport
 
     public void Dispose()
     {
+        lock (idle)
+        {
+            disposed=true;
+            foreach (var queue in idle.Values)
+                while (queue.TryDequeue(out var c)) c.Stream.Dispose();
+        }
         foreach (var client in clients.Values) client.Dispose();
     }
 }

@@ -23,23 +23,22 @@ internal sealed partial class MainWindow : Window
     readonly Forms.NotifyIcon tray = new();
     readonly Drawing.Icon icon = Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!)!;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
-    readonly string file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"UniDNS-PC","preferences.json");
+    readonly string file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"UniDNS-PC","smart-dns.json");
     Preferences prefs = new();
     Session? session;
     CancellationTokenSource? cancel;
     Task? work;
-    int page=3;
-    VpnSession? vpn;
-    bool VpnRunning => Running && vpn!=null;
+    int page;
     bool exiting, closing, busy, names, previousRecording;
     StackPanel? editor;
     bool Running => work is { IsCompleted:false };
     string T(string en, string ru) => prefs.Russian ? ru : en;
-    string[] Pages => [T("DNS mode","Режим DNS"),T("DNS servers","Серверы DNS"),T("Diagnostics","Диагностика"),"VPN"];
+    string[] Pages => [T("Connection","Подключение"),T("DNS servers","Серверы DNS"),T("Diagnostics","Диагностика")];
     TextBlock status = null!, help = null!, server = null!, queries = null!, switches = null!, net = null!,
         site1 = null!, site2 = null!, site3 = null!, stats = null!, logPreview = null!, recording = null!;
     Border power = null!;
     Button toggle = null!, check = null!;
+    string? siteServer;
     readonly string[] siteValues = ["—","—","—"];
 
     static SolidColorBrush Paint(string hex)
@@ -107,7 +106,10 @@ internal sealed partial class MainWindow : Window
         UseLayoutRounding = true;
         try
         {
+            var legacy=Path.Combine(Path.GetDirectoryName(file)!,"preferences.json");
             if (File.Exists(file)) prefs = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(file))!.Copy();
+            else if (File.Exists(legacy))
+                prefs=Preferences.Upgrade(JsonSerializer.Deserialize<Preferences>(File.ReadAllText(legacy))!);
         }
         catch { prefs = new(); }
         tray.Icon = icon;
@@ -176,15 +178,15 @@ internal sealed partial class MainWindow : Window
         var foot = new StackPanel { Margin = new Thickness(17,0,17,22) };
         DockPanel.SetDock(foot,Dock.Bottom); Add(side,foot);
         Add(foot, Btn(T("Restore DNS","Вернуть DNS"),Restore,Soft,Lavender));
-        Add(Stack(foot,18),Label("UniDNS PC   ·   0.2.0 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
+        Add(Stack(foot,18),Label("UniDNS PC   ·   0.3.0 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
         var nav = Add(side,new StackPanel { Margin = new Thickness(14,24,14,0) });
         var brand = Stack(nav,0,true);
         var image = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle,Int32Rect.Empty,
             System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
         Add(brand,new Image { Source = image, Width = 42, Height = 42, Margin = new Thickness(6,0,10,0) });
         Add(brand,Label("UniDNS",25,Text,true));
-        string[] glyphs = ["\uE968","\uE774","\uE9D9","\uE72E"];
-        foreach (int i in new[]{3,0,1,2})
+        string[] glyphs = ["\uE968","\uE774","\uE9D9"];
+        for (int i=0;i<3;i++)
         {
             int target=i;
             var button = Btn("",() => { if (!busy) { page=target; Render(); } },i==page ? Soft : Brushes.Transparent);
@@ -193,7 +195,7 @@ internal sealed partial class MainWindow : Window
             Add(contents,Label(Pages[i],15,i==page?Mint:Muted,true)).Margin = new Thickness(12,0,0,0);
             button.Content = contents;
             button.Height = 48;
-            Add(Stack(nav,i==3?38:6),button);
+            Add(Stack(nav,i==0?38:6),button);
         }
         var body = Add(root,new DockPanel { Margin = new Thickness(27,22,22,16) });
         var langs = new StackPanel { Orientation = Orientation.Horizontal };
@@ -211,8 +213,7 @@ internal sealed partial class MainWindow : Window
         Add(header,Label(Pages[page],26,Text,true));
         var main = new StackPanel { Margin = new Thickness(0,0,12,10) };
         Add(body,new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = main });
-        if (page == 3) VpnPage(main);
-        else if (page == 0) Overview(main);
+        if (page == 0) Overview(main);
         else if (page == 1) Servers(main);
         else Diagnostics(main);
         Content = root;
@@ -249,7 +250,10 @@ internal sealed partial class MainWindow : Window
             Add(numbers,Box(col)).Margin = new Thickness(5);
             return value;
         }
-        server = Stat(T("Public resolver","Публичный DNS"));
+        server = Stat(T("Active server","Активный сервер"));
+        server.FontSize=16;
+        server.TextTrimming=TextTrimming.CharacterEllipsis;
+        server.TextWrapping=TextWrapping.NoWrap;
         queries = Stat(T("Queries","Запросы"));
         switches = Stat(T("Switches","Смены DNS"));
         var services = PanelCard(main);
@@ -262,14 +266,13 @@ internal sealed partial class MainWindow : Window
             return value;
         }
         site1 = Site("ChatGPT"); site2 = Site("Claude"); site3 = Site("Gemini");
-        Add(Stack(services,18),Label(T("Checks use the saved rules even while disconnected. They do not verify account access.",
-            "Проверка использует сохранённые правила даже без подключения. Вход в аккаунт не проверяется."),13,Muted));
+        Add(Stack(services,18),Label(T("Checks use the active server or test the queue when disconnected. HTTP responses do not confirm account access.",
+            "Проверка использует активный сервер, а до подключения — очередь. HTTP-ответ не подтверждает доступ к аккаунту."),13,Muted));
         net = Add(Stack(main,16),Label("",13,Muted));
     }
 
     void Refresh()
     {
-        if (page==3) { RefreshVpn(); return; }
         var phase = session?.State ?? Phase.Off;
         var s = session?.Stats;
         if (page == 2)
@@ -288,11 +291,11 @@ internal sealed partial class MainWindow : Window
         toggle.Background = Running ? Soft : Mint;
         toggle.Foreground = Running ? Text : Ink;
         toggle.IsEnabled = !busy && phase != Phase.Stopping;
-        check.IsEnabled = !busy && !VpnRunning;
+        check.IsEnabled = !busy && prefs.Hosts.Count>0 && (!Running || active);
         int wait = (int)Math.Max(0,((session?.Next ?? 0)-Environment.TickCount64+999)/1000);
         status.Text = phase switch
         {
-            Phase.Active => T("DNS is active","DNS активен"),
+            Phase.Active => T("Smart DNS is active","Smart DNS активен"),
             Phase.Starting => T("Preparing DNS…","Подготовка DNS…"),
             Phase.Checking => T("Checking servers…","Проверка серверов…"),
             Phase.Waiting => T("Waiting for a network","Ожидание сети"),
@@ -302,28 +305,31 @@ internal sealed partial class MainWindow : Window
             Phase.Consent => T("Connection cancelled","Подключение отменено"),
             Phase.Restore => T("Check DNS settings","Проверь настройки DNS"),
             Phase.Failure => T("Could not connect","Не удалось подключиться"),
+            _ when prefs.Hosts.Count==0 => T("Add a DNS server","Добавь сервер DNS"),
             _ => T("Ready to connect","Готово к подключению")
         };
         help.Text = phase switch
         {
             Phase.Waiting => T("Connect to Wi-Fi or Ethernet with an IPv4 default route.","Подключись к Wi-Fi или Ethernet с основным маршрутом IPv4."),
-            Phase.Fallback => T($"Public resolvers unavailable. Next check in {wait} s.",$"Нет ответа от DNS. Повтор через {wait} с."),
+            Phase.Fallback => T($"Smart DNS unavailable. Next check in {wait} s.",$"Smart DNS недоступен. Повтор через {wait} с."),
             Phase.Recovering => T("First check passed. Confirming recovery…","Первая проверка прошла. Проверяем ещё раз…"),
             Phase.Conflict => T("Check port 53 and other DNS apps. ","Проверь порт 53 и другие DNS-приложения. ") + session?.Detail,
             Phase.Restore or Phase.Failure => T("Use Restore DNS and check adapter settings. ","Нажми «Вернуть DNS» и проверь параметры адаптера. ") + session?.Detail,
-            _ => T("Only DNS queries go through UniDNS. Other traffic stays on your connection.",
-                "UniDNS обрабатывает только DNS-запросы. Остальной трафик идёт через твою сеть.")
+            _ when prefs.Hosts.Count==0 => T("Open DNS servers to build your queue.","Открой «Серверы DNS» и добавь сервер в очередь."),
+            _ => T("One queue for all Windows DNS queries on the main adapter. No VPN or account required.",
+                "Единая очередь для всех DNS-запросов Windows на основном адаптере. VPN и аккаунт не нужны.")
         };
-        if (VpnRunning)
+        server.Text = active ? s?.Smart ?? "—" : "Windows";
+        server.ToolTip=server.Text;
+        if (siteServer!=null && (!active || siteServer!=server.Text))
         {
-            status.Text=T("VPN mode is running","Работает режим VPN");
-            help.Text=T("Disconnect VPN before using DNS mode.","Перед включением DNS отключи VPN.");
+            siteServer=null;
+            Array.Fill(siteValues,"—");
         }
-        server.Text = active ? s?.Public ?? "—" : "Windows";
         queries.Text = (s?.Requests ?? 0).ToString("N0");
         switches.Text = (s?.Switches ?? 0).ToString();
         site1.Text=siteValues[0]; site2.Text=siteValues[1]; site3.Text=siteValues[2];
-        net.Text = (Running ? session?.Network + "     ·     " : "") + "Smart DNS   " +
+        net.Text = (Running ? session?.Network + "     ·     " : "") + T("Priority   ","Приоритет   ") +
             (prefs.Hosts.Count == 0 ? T("Off","Выкл.") : string.Join("  →  ",prefs.Hosts));
     }
 }

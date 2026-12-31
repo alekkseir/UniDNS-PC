@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Test VPN profiles, DNS, loopback and rollback
+      - name: Test Smart DNS, failover, loopback and rollback
         run: dotnet run --project Tests -c Release
       - name: Build Windows x64
         run: dotnet publish Desktop -c Release -o artifacts
@@ -26,11 +26,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: UniDNS-PC-win-x64
-          path: |
-            artifacts/UniDNS-PC.exe
-            README.md
+          path: artifacts/UniDNS-PC.exe
           if-no-files-found: error
-  import:
+  adapter:
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -40,16 +38,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Install verified WireGuard on disposable runner
-        shell: pwsh
-        run: |
-          $msi = Join-Path $env:RUNNER_TEMP 'wg.msi'
-          Invoke-WebRequest https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi -OutFile $msi -MaximumRetryCount 2
-          if ((Get-FileHash $msi).Hash -ne '7BFED60AD61B785C914B38B61555A975488E1D3EC472DBFB2FCDF498FCA75242') { throw 'MSI hash mismatch' }
-          if ((Get-AuthenticodeSignature $msi).Status -ne 'Valid') { throw 'Untrusted installer' }
-          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart DO_NOT_LAUNCH=1" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Install failed: $($p.ExitCode)" }
-          Start-Process "$env:ProgramFiles\WireGuard\wireguard.exe" -ArgumentList '/installmanagerservice' -Wait
-          (Get-Service WireGuardManager).WaitForStatus('Running', [TimeSpan]::FromSeconds(15))
-      - name: Verify the guard and encrypted import with synthetic keys, without connecting
+      - name: Check Windows resolver, adapter handoff and recovery on disposable runner
         run: dotnet run --project WindowsTests -c Release
+      - name: Report default resolver availability from this runner
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        run: dotnet run --project Tests -c Release -- --providers

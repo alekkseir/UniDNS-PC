@@ -6,6 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Core/Core.csproj" />
-    <Compile Include="../Desktop/Guard.cs;../Desktop/WireGuardHost.cs;../Desktop/WindowsDns.cs" />
+    <Compile Include="../Desktop/Guard.cs;../Desktop/WindowsDns.cs" />
   </ItemGroup>
 </Project>

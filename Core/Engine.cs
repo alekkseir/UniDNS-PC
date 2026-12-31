@@ -5,25 +5,13 @@ using System.Text.RegularExpressions;
 
 namespace UniDNS;
 
-public enum Route { Public, AI, Gemini, Other }
-
 public sealed record Preferences
 {
     public bool Russian { get; set; }
-    public List<VpnProfile> Profiles { get; set; } = [];
-    public string Wifi { get; set; } = "Cloudflare";
-    public string Ethernet { get; set; } = "Cloudflare";
-    public List<string> Hosts { get; set; } = [];
-    public string Pin { get; set; } = "";
-    public bool Extended { get; set; }
-    public bool GoogleApis { get; set; }
+    public List<string> Hosts { get; set; } = Presets.Take(4).ToList();
     public static readonly string[] Presets = ["dns.geohide.ru", "dns.malw.link", "dns.dns-ai.ru", "d.webshiftvpn.ru",
         "free.pereval.top", "dns.magicdns.ru", "xbox-dns.ru", "dns.comss.one", "dns.bezmezhau.com"];
     public static readonly string[] Sites = ["chatgpt.com", "claude.ai", "gemini.google.com"];
-    static readonly string[] Ai = ["chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com", "claude.ai", "claude.com", "anthropic.com"];
-    static readonly string[] Apis = ["robinfrontend-pa.googleapis.com", "proactivebackend-pa.googleapis.com",
-        "assistant-s3-pa.googleapis.com", "assistantfrontend-pa.googleapis.com", "generativelanguage.googleapis.com"];
-
     public static string Normalize(string input)
     {
         string h = input.ToLowerInvariant().Trim();
@@ -37,27 +25,16 @@ public sealed record Preferences
         return h;
     }
 
-    public Preferences Copy()
+    public static Preferences Upgrade(Preferences previous)
     {
-        var hosts = Hosts.Select(Normalize).Distinct().Take(8).ToList();
-        return this with { Profiles = Profiles.Where(p=>VpnProfile.ValidId(p.Id)).DistinctBy(p=>p.Id).Take(8).Select(p=>p with { Label=VpnProfile.Caption(p.Label) }).ToList(), Hosts = hosts, Pin = hosts.Contains(Pin) ? Pin : "", Extended = Extended && hosts.Contains(Pin),
-            Wifi = Wifi == "Google" ? Wifi : "Cloudflare", Ethernet = Ethernet == "Google" ? Ethernet : "Cloudflare" };
+        var old = previous.Copy();
+        if (old.Hosts.Count==0) return new() { Russian=old.Russian };
+        // Preserve the saved list. Prefer the known Android choice when present.
+        if (old.Hosts.Remove(Presets[0])) old.Hosts.Insert(0,Presets[0]);
+        return old;
     }
 
-    public Route Group(string host)
-    {
-        bool Match(string name) => host == name || host.EndsWith("." + name, StringComparison.Ordinal);
-        if (Match(Sites[2]) || GoogleApis && Apis.Contains(host)) return Route.Gemini;
-        if (Ai.Any(Match)) return Route.AI;
-        return Extended && Pin.Length > 0 ? Route.Other : Route.Public;
-    }
-
-    public string[] Smart(Route group) => group switch
-    {
-        Route.Public => [],
-        Route.Gemini or Route.Other when Pin.Length > 0 => [Pin],
-        _ => Hosts.ToArray()
-    };
+    public Preferences Copy() => this with { Hosts=Hosts.Select(Normalize).Distinct().Take(8).ToList() };
 }
 
 public sealed class Journal
@@ -73,7 +50,7 @@ public sealed class Journal
             lines.Clear();
             domains = names;
             until = Environment.TickCount64 + 600000;
-            Log($"START UniDNS-PC=0.2.0-alpha domains={names}");
+            Log($"START UniDNS-PC=0.3.0-alpha domains={names}");
         }
     }
     public void Stop() { lock (lines) { Log("STOP"); until = 0; } }
@@ -96,7 +73,7 @@ public sealed class Journal
 
 public sealed class Rating
 {
-    public long Until, LastSuccess = -1, LastFailure;
+    public long Until, LastSuccess = -1;
     public int Good, Bad, Streak;
     public double Latency;
     public void Update(long started, long now, bool ok)
@@ -112,13 +89,11 @@ public sealed class Rating
         {
             Bad++;
             if (LastSuccess > started || Until > now) return;
-            LastFailure = now;
             Until = now + Math.Min(300000, 5000 << Math.Min(Streak++, 6));
         }
     }
     public int Timeout(bool wifi) => Math.Clamp((int)(Good < 3 ? (wifi ? 3900 : 2800) : Latency * 3 + 1000)
         + Streak * 600, wifi ? 3000 : 2000, 6000);
-    public double Score => (Good + 1.0) / (Good + Bad + 2) * 100 - Latency / 100 - Streak * 15;
 }
 
 public sealed class Recovery
@@ -138,25 +113,25 @@ public sealed class Recovery
         if (++successes < 2 && suspended) return (false, 3);
         suspended = false;
         failures = 0;
-        return (true, successes >= 4 ? 180 : 60);
+        return (true, successes >= 4 ? 60 : 30);
     }
 }
 
 public record Outcome(string Server, byte[] Data, Reply Reply, bool Cached = false);
 public record Stats(long Requests, long Errors, long Hits, long Merged, long Switches, long Ms,
-    string Public, string Smart, string[] Ratings);
+    string Smart, string[] Ratings);
 
 public sealed class Engine : IDisposable
 {
-    readonly Preferences settings;
-    readonly string[] ordinary;
+    readonly string[] servers;
     readonly bool wifi;
     readonly ITransport transport;
     readonly Journal journal;
     readonly Func<long> clock;
     readonly CancellationTokenSource lifetime = new();
-    readonly Dictionary<(Route, string), Rating> ratings = new();
-    readonly Dictionary<Route, string> last = new();
+    readonly Dictionary<string, Rating> ratings = new();
+    string? selected;
+    long revision;
     readonly Dictionary<(string, string), (long Time, Outcome Answer)> cache = new();
     readonly ConcurrentDictionary<string, Lazy<Task<Outcome?>>> pending = new();
     readonly object gate = new();
@@ -166,36 +141,32 @@ public sealed class Engine : IDisposable
 
     public Engine(Preferences config, bool wifi, Journal log, ITransport? transport = null, Func<long>? clock = null)
     {
-        settings = config.Copy();
+        servers = config.Copy().Hosts.ToArray();
         this.wifi = wifi;
-        ordinary = (wifi ? settings.Wifi : settings.Ethernet) == "Google" ? ["Google", "Cloudflare"] : ["Cloudflare", "Google"];
         this.transport = transport ?? new Transport();
         this.clock = clock ?? (() => Environment.TickCount64);
         journal = log;
     }
 
-    string Label(string provider) => ordinary.Contains(provider) || Preferences.Presets.Contains(provider)
-        ? provider : "custom-" + (settings.Hosts.IndexOf(provider) + 1);
+    string Label(string provider) => Preferences.Presets.Contains(provider)
+        ? provider : "custom-" + (Array.IndexOf(servers,provider) + 1);
 
-    Rating Get(Route route, string name)
+    Rating Get(string name)
     {
-        if (!ratings.TryGetValue((route, name), out var r)) ratings[(route, name)] = r = new();
+        if (!ratings.TryGetValue(name,out var r)) ratings[name] = r = new();
         return r;
     }
 
-    string[] Order(Route route, string[] servers)
+    // One active resolver across all names. Keep the successful backup until
+    // it fails or the network changes. Never send a device query to public DoH.
+    (long Revision,string[] Pool) Order(bool probe)
     {
         lock (gate)
         {
             long now = clock();
-            var ready = servers.Where(h => Get(route, h).Until <= now).ToList();
-            if (ready.Count > 1 && Get(route, ready[0]) is { Streak: >= 2 } first && now - first.LastFailure < 60000)
-            {
-                var best = ready.Skip(1).Where(h => Get(route,h).Good > 0 && Get(route,h).Streak == 0)
-                    .OrderByDescending(h => Get(route,h).Score).FirstOrDefault();
-                if (best != null) { ready.Remove(best); ready.Insert(0, best); }
-            }
-            return ready.ToArray();
+            int index=selected==null ? 0 : Array.IndexOf(servers,selected);
+            var pool=servers.Skip(index).Concat(servers.Take(index));
+            return (revision,pool.Where(h=>probe || Get(h).Until<=now).ToArray());
         }
     }
 
@@ -220,32 +191,27 @@ public sealed class Engine : IDisposable
         }
     }
 
-    async Task<Outcome?> Try(string server, byte[] b, Question q, Route route, string? key,
+    async Task<Outcome?> Try(string server, byte[] b, Question q, string? key,
         bool probe, bool test, CancellationToken token)
     {
         long start = clock();
-        string tag = $"group={route} type={q.Type} resolver={Label(server)} origin={(test ? "test" : probe ? "health" : "device")}";
+        string tag = $"type={q.Type} resolver={Label(server)} origin={(test ? "test" : probe ? "health" : "device")}";
         if (Cached(server, key, b) is { } hit)
         {
             journal.Log(tag + " cache=hit", q.Name);
             return hit;
         }
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        lock (gate) limit.CancelAfter(!ordinary.Contains(server) ? 5500 : test ? 4500 : Get(route, server).Timeout(wifi));
+        lock (gate) limit.CancelAfter(probe || test ? 5500 : Get(server).Timeout(wifi));
         try
         {
             var bytes = await transport.Exchange(server, b, limit.Token).ConfigureAwait(false);
             var reply = Wire.Validate(b, q, bytes);
             if (probe && (reply.Rcode != 0 || !reply.Addresses.Any(Wire.Public))) throw new InvalidDataException();
-            if (route is Route.AI or Route.Gemini && (reply.Rcode == 3 || q.Type == 1 && reply.Addresses.Count == 0 && !reply.Alias))
-            {
-                journal.Log(tag + " reject=no_address", q.Name);
-                return null;
-            }
             var result = new Outcome(server, bytes, reply);
             lock (gate)
             {
-                if (!test) Get(route,server).Update(start, clock(), true);
+                if (!test) Get(server).Update(start, clock(), true);
                 if (key != null && reply.Ttls.Count > 0 && reply.Ttls.All(t => t.Value > 0))
                 {
                     if (cache.Count >= 256) cache.Remove(cache.MinBy(pair => pair.Value.Time).Key);
@@ -257,44 +223,40 @@ public sealed class Engine : IDisposable
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
-            if (!test) lock (gate) Get(route, server).Update(start, clock(), false);
+            if (!test) lock (gate) Get(server).Update(start, clock(), false);
             journal.Log($"{tag} error={(ex is OperationCanceledException ? "timeout" : ex.GetType().Name)} ms={clock()-start}", q.Name);
             return null;
         }
     }
 
-    void Publish(Route route, string server)
+    void Publish(long observed, string server)
     {
         lock (gate)
         {
-            if (last.TryGetValue(route, out var before) && before != server)
+            // A late answer from an earlier request cannot undo a switch.
+            if (observed!=revision || selected==server) return;
+            if (selected!=null)
             {
                 switches++;
-                journal.Log($"SWITCH group={route} from={Label(before)} to={Label(server)}");
+                journal.Log($"SWITCH from={Label(selected)} to={Label(server)}");
             }
-            last[route] = server;
+            selected=server;
+            revision++;
         }
     }
 
     async Task<Outcome?> Resolve(byte[] b, Question q, string? key, bool test, CancellationToken ct)
     {
-        long start = clock();
-        Route group = settings.Group(q.Name);
-        foreach (var route in group == Route.Public ? new[] { group } : new[] { group, Route.Public })
+        var (observed,pool)=Order(test);
+        long start=clock();
+        foreach (var server in pool)
         {
-            string[] pool = route == Route.Public ? ordinary : settings.Smart(route);
-            bool first = true;
-            foreach (var server in test ? pool : Order(route, pool))
-            {
-                ct.ThrowIfCancellationRequested();
-                if (!first && clock() - start >= (route == Route.Public ? 9000 : 6000)) break;
-                first = false;
-                var result = await Try(server, b, q, route, key, false, test, ct);
-                if (result == null) continue;
-                if (!test) Publish(route, server);
-                return result;
-            }
-            if (route != Route.Public && pool.Length > 0) journal.Log($"FALLBACK group={route} public=true", q.Name);
+            ct.ThrowIfCancellationRequested();
+            if (!test && clock()-start>=6000) break;
+            var result=await Try(server,b,q,key,false,test,ct);
+            if (result==null) continue;
+            if (!test) Publish(observed,server);
+            return result;
         }
         return null;
     }
@@ -329,21 +291,30 @@ public sealed class Engine : IDisposable
 
     public async Task<bool> Probe(CancellationToken ct)
     {
-        var query = Wire.Query("example.com");
-        var q = Wire.Request(query);
-        var answers = await Task.WhenAll(ordinary.Select(s => Try(s,query,q,Route.Public,null,true,false,ct)));
-        var ok = answers.FirstOrDefault(x => x != null);
-        if (ok != null) Publish(Route.Public, ok.Server);
-        return ok != null;
+        var (observed,pool)=Order(true);
+        if (pool.Length==0) return false;
+        var query=Wire.Query("example.com");
+        var q=Wire.Request(query);
+        // Keep the normal case at one probe. Check remaining candidates
+        // concurrently on failure, then choose in priority order. This also
+        // bounds the delay between heartbeats to the elevated recovery guard.
+        var ok=await Try(pool[0],query,q,null,true,false,ct);
+        if (ok==null)
+        {
+            var rest=await Task.WhenAll(pool.Skip(1).Select(s=>Try(s,query,q,null,true,false,ct)));
+            ok=rest.FirstOrDefault(answer=>answer!=null);
+        }
+        if (ok!=null) Publish(observed,ok.Server);
+        return ok!=null;
     }
 
     public async Task<bool> TestHost(string host, CancellationToken ct)
     {
         var b = Wire.Query("example.com");
-        return await Try(Preferences.Normalize(host),b,Wire.Request(b),Route.AI,null,true,true,ct) != null;
+        return await Try(Preferences.Normalize(host),b,Wire.Request(b),null,true,true,ct) != null;
     }
 
-    public async Task<string> CheckSite(string host, CancellationToken ct)
+    public async Task<string> CheckSite(string host, CancellationToken ct, string? server = null)
     {
         if (!Preferences.Sites.Contains(host)) throw new ArgumentException();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -352,7 +323,10 @@ public sealed class Engine : IDisposable
         string via = "";
         try
         {
-            var answer = await Resolve(b,Wire.Request(b),null,true,limit.Token);
+            if (server!=null && !servers.Contains(server)) return "DNS ×";
+            var answer = server==null
+                ? await Resolve(b,Wire.Request(b),null,true,limit.Token)
+                : await Try(server,b,Wire.Request(b),null,false,true,limit.Token);
             if (answer == null) return "DNS ×";
             via = answer.Server;
             int code = await Transport.Website(host, answer.Reply.Addresses, limit.Token);
@@ -369,8 +343,8 @@ public sealed class Engine : IDisposable
     public Stats Snapshot()
     {
         lock (gate) return new(requests,errors,hits,merged,switches,elapsed/Math.Max(1,requests-errors),
-            last.GetValueOrDefault(Route.Public,"—"), last.GetValueOrDefault(Route.AI, last.GetValueOrDefault(Route.Gemini,"—")),
-            ratings.Select(x => $"{x.Key.Item1} · {x.Key.Item2}    {x.Value.Good}/{x.Value.Good+x.Value.Bad}    {x.Value.Latency:F0} ms").ToArray());
+            selected ?? "—",
+            ratings.Select(x => $"{x.Key}    {x.Value.Good}/{x.Value.Good+x.Value.Bad}    {x.Value.Latency:F0} ms").ToArray());
     }
     public void Dispose() { lifetime.Cancel(); transport.Dispose(); }
 }
