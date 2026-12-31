@@ -1,0 +1,32 @@
+name: Windows
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test DNS, loopback and rollback
+        run: dotnet run --project Tests -c Release
+      - name: Build Windows x64
+        run: dotnet publish Desktop -c Release -o artifacts
+      - name: Open each page in English and Russian without changing DNS
+        shell: pwsh
+        run: |
+          $p = Start-Process .\artifacts\UniDNS-PC.exe -ArgumentList '--ui-test' -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Window timed out" }
+          if ($p.ExitCode -ne 0) { throw "Window failed: $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniDNS-PC-win-x64
+          path: |
+            artifacts/UniDNS-PC.exe
+            README.md
+          if-no-files-found: error
