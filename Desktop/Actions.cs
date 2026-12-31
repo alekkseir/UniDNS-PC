@@ -11,15 +11,16 @@ internal sealed partial class MainWindow
     bool Confirm(string message) => MessageBox.Show(this,message,"UniDNS",MessageBoxButton.YesNo,
         MessageBoxImage.Question,MessageBoxResult.No) == MessageBoxResult.Yes;
     void Info(string message) => MessageBox.Show(this,message,"UniDNS",MessageBoxButton.OK,MessageBoxImage.Information);
-    void Save()
+    bool Save()
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             File.WriteAllText(file+".tmp",JsonSerializer.Serialize(prefs.Copy()));
             File.Move(file+".tmp",file,true);
+            return true;
         }
-        catch { Info(T("Settings could not be saved.","Не удалось сохранить настройки.")); }
+        catch { Info(T("Settings could not be saved.","Не удалось сохранить настройки.")); return false; }
     }
 
     async void Toggle()
@@ -28,16 +29,27 @@ internal sealed partial class MainWindow
         if (Running) { await Stop(); return; }
         if (busy) return;
         if (prefs.Hosts.Count==0 && !prefs.AiOnly) { page=1; Render(); return; }
+        if (!Confirm(ConnectionNotice())) return;
+        Save();
+        await Connect(false);
+    }
+
+    string ConnectionNotice()
+    {
         string mode=prefs.AiOnly ? T("Use Smart DNS for AI and public DNS (Cloudflare or Google) for other sites and fallback? An empty queue uses only public DNS.",
             "Использовать Smart DNS для ИИ, а публичный DNS (Cloudflare или Google) для остальных сайтов и резерва? При пустой очереди все запросы пойдут на публичный DNS.") :
             T("Use this queue for Windows DNS on the main adapter?", "Использовать эту очередь для DNS Windows на основном адаптере?");
-        if (!Confirm(mode+T("\nProviders see domains and may proxy connections. Windows DNS returns during outages or on disconnect. Closing the window keeps UniDNS in the tray.",
+        return mode+T("\nProviders see domains and may proxy connections. Windows DNS returns during outages or on disconnect. Closing the window keeps UniDNS in the tray.",
             "\nПровайдеры видят домены и могут перенаправлять соединения. При сбое или отключении вернётся DNS Windows. Закрытие окна свернёт UniDNS в трей.")
             +(prefs.AutoQuality?T("\nSite checks run every 2 minutes and compare all servers every 5 minutes.",
                 "\nПроверки сайтов проходят каждые 2 минуты, сравнение всех серверов каждые 5 минут."):"")
             +(prefs.GeminiHost!=""?"\nGemini · "+prefs.GeminiHost:"")
-            +"\n\n"+string.Join("  →  ",prefs.Hosts))) return;
-        Save();
+            +"\n\n"+string.Join("  →  ",prefs.Hosts);
+    }
+
+    async Task Connect(bool atSignIn)
+    {
+        if (closing || Running || busy) return;
         cancel?.Dispose();
         cancel = new();
         var token = cancel.Token;
@@ -50,7 +62,8 @@ internal sealed partial class MainWindow
         if (current == session && !closing)
         {
             Render();
-            if (current.State is Phase.Restore or Phase.Failure or Phase.Conflict) ShowWindow();
+            if (current.State is Phase.Restore or Phase.Failure or Phase.Conflict ||
+                atSignIn && current.State==Phase.Consent) ShowWindow();
         }
     }
 

@@ -60,7 +60,7 @@ public sealed class Journal
             lines.Clear();
             domains = names;
             until = Environment.TickCount64 + 600000;
-            Log($"START UniDNS-PC=0.3.3-alpha domains={names}");
+            Log($"START UniDNS-PC=0.3.4-alpha domains={names}");
         }
     }
     public void Stop() { lock (lines) { Log("STOP"); until = 0; } }

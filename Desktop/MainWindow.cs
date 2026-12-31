@@ -121,7 +121,11 @@ internal sealed partial class MainWindow : Window
         try
         {
             var legacy=Path.Combine(Path.GetDirectoryName(file)!,"preferences.json");
-            if (File.Exists(file)) prefs = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(file))!.Copy();
+            if (File.Exists(file))
+            {
+                prefs=JsonSerializer.Deserialize<Preferences>(File.ReadAllText(file))!.Copy();
+                settingsLoaded=true;
+            }
             else if (File.Exists(legacy))
                 prefs=Preferences.Upgrade(JsonSerializer.Deserialize<Preferences>(File.ReadAllText(legacy))!);
         }
@@ -146,10 +150,7 @@ internal sealed partial class MainWindow : Window
         Loaded += (_,_) =>
         {
             if (Environment.GetCommandLineArgs().Contains("--ui-test")) return;
-            bool pending;
-            try { pending = new WindowsDns().Load().Count > 0; }
-            catch { pending = true; }
-            if (pending)
+            if (!Running && RecoveryPending())
                 MessageBox.Show(this,T("A DNS backup exists. If UniDNS is not already running, click Restore DNS.",
                     "Есть резервная копия DNS. Если UniDNS не запущен, нажми «Вернуть DNS»."),"UniDNS");
         };
@@ -200,7 +201,7 @@ internal sealed partial class MainWindow : Window
             Render();
         },Soft,Text)).Margin=new Thickness(0,0,0,10);
         Add(foot, Btn(T("Restore DNS","Вернуть DNS"),Restore,Soft,Lavender));
-        Add(Stack(foot,18),Label("UniDNS PC   ·   0.3.3 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
+        Add(Stack(foot,18),Label("UniDNS PC   ·   0.3.4 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
         var nav = Add(side,new StackPanel { Margin = new Thickness(14,24,14,0) });
         var brand = Stack(nav,0,true);
         var image = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle,Int32Rect.Empty,
@@ -278,6 +279,7 @@ internal sealed partial class MainWindow : Window
         server.TextWrapping=TextWrapping.NoWrap;
         queries = Stat(T("Queries","Запросы"));
         switches = Stat(T("Switches","Смены DNS"));
+        StartupPanel(main);
         QualityPanel(main);
         net = Add(Stack(main,16),Label("",13,Muted));
     }

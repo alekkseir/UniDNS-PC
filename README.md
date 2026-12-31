@@ -1,6 +1,6 @@
 # UniDNS PC
 
-**0.3.3-alpha · Windows 11 x64 · English and Russian**
+**0.3.4-alpha · Windows 11 x64 · English and Russian**
 
 UniDNS PC sends Windows DNS requests on the primary Wi-Fi or Ethernet adapter to a configurable queue of Smart DNS providers over TLS by default. The portable download contains one executable. You do not need a VPN client, a subscription, a configuration file or a separate .NET installation.
 
@@ -11,6 +11,14 @@ UniDNS PC sends Windows DNS requests on the primary Wi-Fi or Ethernet adapter to
 3. Choose **Connection → Connect**, confirm the queue and approve the Windows prompt. Only the helper that updates adapter DNS needs elevated privileges. Use an account that can approve elevation under the same Windows identity.
 4. Check **Active server** and open the site in your browser. **Check sites** compares ChatGPT, Claude and Gemini across the queue. While connected, this can change the active DNS for the whole adapter. Before connection, it only previews the results.
 5. **Disconnect** restores the original adapter settings. Closing the window while connected hides the app in the system tray. Double-click its icon to reopen or use **Exit** to disconnect and quit.
+
+## Start with Windows
+
+1. Extract **UniDNS-PC.exe** to a folder where you plan to keep it. Open **Connection** and check **Start with Windows**. This optional setting starts UniDNS in the system tray when the current user signs in. It leaves DNS unchanged. Double-click the tray icon to open the dashboard.
+2. To start a DNS session too, select **Connect on sign-in** and confirm the provider notice. This uses the latest saved DNS settings. Windows may ask for administrator approval at sign-in. Declining leaves the adapter unchanged. Missing settings or a pending recovery prevent automatic connection.
+3. Clear **Start with Windows** to remove both startup options. This does not disconnect an active session. Use **Exit** in the tray to quit. Before moving or deleting the portable EXE, turn off startup. If you already moved it, open the new copy and enable startup again to update the path.
+
+Both settings default to off. Startup uses one per-user `UniDNS-PC` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. If Windows has disabled the entry, review **Settings → Apps → Startup**. The app does not change Windows policy or bypass elevation.
 
 ## DNS routing
 
