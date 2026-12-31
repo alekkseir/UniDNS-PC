@@ -296,6 +296,55 @@ static class Tests
         catch (OperationCanceledException) { Check(e.Snapshot().Switches==1,"cancelled comparison cannot switch DNS"); }
     }
 
+    static async Task ParityTests()
+    {
+        var schedule=new ReviewSchedule().After(0,true);
+        Check(schedule.Next==120000 && schedule.All==300000,"active and full deadlines");
+        schedule=schedule.After(schedule.Active,false).After(240000,false);
+        Check(schedule.Next==300000 && schedule.After(300000,true).Next==420000,"partial checks cannot postpone the queue");
+        var prefs=new Preferences { Light=true, AiOnly=true, GoogleWifi=true,
+            Hosts=["one.example","two.example","three.example"],GeminiHost="two.example" };
+        var saved=System.Text.Json.JsonSerializer.Serialize(prefs);
+        Check(System.Text.Json.JsonSerializer.Deserialize<Preferences>(saved)?.Copy() is
+            { Light:true,AiOnly:true,GoogleWifi:true,GeminiHost:"two.example" },"persist theme, network and pin");
+        Check((prefs with { Hosts=["one.example"] }).Copy().GeminiHost=="","removal clears the pin");
+        var stub=new Stub { SeparateAddresses=true };
+        using var engine=new Engine(prefs,true,new Journal(),stub,website:(host,ips,token)=>
+            Task.FromResult(new WebResult(200)));
+        Check(await engine.Probe(default),"selective DNS checks both paths");
+        async Task<string> Via(string name)
+        {
+            await engine.Answer(Wire.Query(name),true);
+            return stub.Calls.Last();
+        }
+        Check(await Via("x.chatgpt.com")=="one.example" && await Via("chatgpt.com.example")=="Google" &&
+              await Via("notclaude.ai")=="Google","exact domain boundaries and Wi-Fi public resolver");
+        Check(await Via("gemini.google.com")=="two.example" &&
+              await Via("generativelanguage.googleapis.com")=="two.example","Gemini pin covers website and API");
+        await engine.Review(true,default);
+        var dns=await engine.CheckAddresses(default);
+        Check(dns["one.example"][2]==null && dns["two.example"][2]==true && engine.Snapshot().Switches==0,
+            "direct DNS comparison respects the pin and leaves provider unchanged");
+        var rows=engine.LastComparison;
+        Check(rows.All(x=>x.Good==2) && rows.Count(x=>x.Sites[2].Error=="pin")==2 &&
+            rows.Single(x=>x.Server=="two.example").Sites[2].Good,"pin excluded from ranking and other providers");
+        var old=rows.Single(x=>x.Server=="three.example");
+        await engine.Review(false,default);
+        Check(engine.LastComparison.Contains(old) && ReferenceEquals(old,engine.LastComparison.Single(x=>x.Server==old.Server)),
+            "untested rows keep completion timestamps");
+        Check(engine.Choose("three.example") && await Via("claude.ai")=="three.example" &&
+            await Via("api.gemini.google.com")=="two.example","manual selection preserves pin");
+        stub.Bad.Add("two.example");
+        Check(await Via("sub.gemini.google.com")=="Google","pin failure uses only opt-in public fallback");
+        stub.Bad.Add("Google");
+        Check(await Via("other.example")=="Cloudflare","other public provider handles outage");
+        using var direct=new Engine(prefs with { Hosts=[] },false,new Journal(),stub);
+        Check(await direct.Probe(default) && direct.Snapshot().Smart=="Cloudflare","Ethernet public-only mode");
+        using var all=new Engine(prefs with { AiOnly=false },false,new Journal(),stub);
+        await all.Answer(Wire.Query("ordinary.example"),true);
+        Check(stub.Calls.Last()=="one.example","default all-domain handling preserved");
+    }
+
     static async Task Providers()
     {
         var settings=new Preferences();
@@ -345,6 +394,7 @@ static class Tests
         await Routing();
         await PageTests();
         await QualityTests();
+        await ParityTests();
         await SocketTests();
         var r=new Recovery();
         Check(r.Check(false,true,false)==(true,1),"confirm one transient failure");

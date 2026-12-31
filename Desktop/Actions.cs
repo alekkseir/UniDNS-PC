@@ -27,11 +27,15 @@ internal sealed partial class MainWindow
         if (closing) return;
         if (Running) { await Stop(); return; }
         if (busy) return;
-        if (prefs.Hosts.Count==0) { page=1; Render(); return; }
-        if (!Confirm(T("Use this queue for all Windows DNS queries on the main adapter? Providers see domain names and may proxy connections. Windows DNS returns during outages and on disconnect. Closing the window keeps UniDNS in the tray.",
-            "Передавать все DNS-запросы Windows на основном адаптере через эту очередь? Серверы видят домены и могут перенаправлять соединения. При сбое или отключении вернётся DNS Windows. Закрытие окна свернёт UniDNS в трей.")
-            +(prefs.AutoQuality?T("\nAuto-selection will check the three AI sites through these providers on connect and periodically through the active server.",
-                "\nАвтоподбор проверит три ИИ-сайта через эти серверы при подключении и будет периодически проверять их через активный DNS."):"")
+        if (prefs.Hosts.Count==0 && !prefs.AiOnly) { page=1; Render(); return; }
+        string mode=prefs.AiOnly ? T("Use Smart DNS for AI and public DNS (Cloudflare or Google) for other sites and fallback? An empty queue uses only public DNS.",
+            "Использовать Smart DNS для ИИ, а публичный DNS (Cloudflare или Google) для остальных сайтов и резерва? При пустой очереди все запросы пойдут на публичный DNS.") :
+            T("Use this queue for Windows DNS on the main adapter?", "Использовать эту очередь для DNS Windows на основном адаптере?");
+        if (!Confirm(mode+T("\nProviders see domains and may proxy connections. Windows DNS returns during outages or on disconnect. Closing the window keeps UniDNS in the tray.",
+            "\nПровайдеры видят домены и могут перенаправлять соединения. При сбое или отключении вернётся DNS Windows. Закрытие окна свернёт UniDNS в трей.")
+            +(prefs.AutoQuality?T("\nSite checks run every 2 minutes and compare all servers every 5 minutes.",
+                "\nПроверки сайтов проходят каждые 2 минуты, сравнение всех серверов каждые 5 минут."):"")
+            +(prefs.GeminiHost!=""?"\nGemini · "+prefs.GeminiHost:"")
             +"\n\n"+string.Join("  →  ",prefs.Hosts))) return;
         Save();
         cancel?.Dispose();
@@ -66,9 +70,30 @@ internal sealed partial class MainWindow
             T("Could not verify recovery. Check DNS in Windows network settings.","Не удалось проверить восстановление. Проверь DNS в настройках сети Windows."));
     }
 
+    async void TestAddresses()
+    {
+        if (busy || closing) return;
+        busy=testingDns=true;
+        Refresh();
+        try
+        {
+            using var engine=new Engine(prefs,Link.Current()?.Wifi==true,journal);
+            var rows=await engine.CheckAddresses(cancel!=null && Running ? cancel.Token : CancellationToken.None);
+            if (closing) return;
+            string[] names=["ChatGPT","Claude","Gemini"];
+            string Result(bool? ok)=>ok switch { true=>"✓",false=>"×",_=>"—" };
+            Info(T("DNS replies only. Routing is unchanged.","Только ответы DNS. Маршруты не изменились.")+"\n\n"+
+                string.Join("\n\n",rows.Select(r=>r.Key+"\n"+string.Join("     ",
+                    r.Value.Select((ok,i)=>names[i]+" "+Result(ok))))));
+        }
+        catch (OperationCanceledException) { }
+        catch { if (!closing) Info(T("DNS test failed.","Не удалось проверить DNS.")); }
+        finally { busy=testingDns=false; Refresh(); }
+    }
+
     async void CheckSites()
     {
-        if (busy || prefs.Hosts.Count==0 || closing) return;
+        if (busy || prefs.Hosts.Count==0 && !prefs.AiOnly || closing) return;
         if (Running)
         {
             if (session?.State==Phase.Active) session.CheckNow();
@@ -104,7 +129,46 @@ internal sealed partial class MainWindow
         }
         var content = editor = Stack(main);
         content.IsEnabled = !Running && !busy;
-        var smart = PanelCard(content,Running?12:0);
+        var routing=PanelCard(content,Running?12:0);
+        Add(routing,Label(T("DNS routing","Маршрутизация DNS"),18,Text,true));
+        var mode=Add(Stack(routing,10),new CheckBox { Content=T("Smart DNS for AI only","Smart DNS только для ИИ"),
+            IsChecked=prefs.AiOnly,Foreground=Text });
+        mode.Click+=(_,_)=>{ prefs.AiOnly=mode.IsChecked==true; Changed(); };
+        Add(Stack(routing,6),Label(T("When enabled, other sites and failed AI lookups use Cloudflare or Google over HTTPS. With an empty queue all sites use public DNS.",
+            "В этом режиме другие сайты и резервные запросы ИИ идут через Cloudflare или Google по HTTPS. При пустой очереди публичный DNS используется для всех сайтов."),13,Muted));
+        if (prefs.AiOnly)
+        {
+            foreach (bool wifi in new[]{true,false})
+            {
+                bool google=wifi?prefs.GoogleWifi:prefs.GoogleEthernet;
+                var options=Stack(routing,9,true);
+                Add(options,Label(wifi?"Wi-Fi":"Ethernet",14,Text,true)).Width=95;
+                foreach (bool useGoogle in new[]{false,true})
+                {
+                    bool picked=useGoogle==google;
+                    Add(options,Space(Btn(useGoogle?"Google":"Cloudflare",()=>
+                    {
+                        if (wifi) prefs.GoogleWifi=useGoogle; else prefs.GoogleEthernet=useGoogle;
+                        Changed();
+                    },picked?Lavender:Soft,picked?Ink:Text,13)));
+                }
+            }
+        }
+        if (prefs.Hosts.Count>0)
+        {
+            Add(Stack(routing,14),Label(T("DNS for Gemini","DNS для Gemini"),15,Text,true));
+            Add(Stack(routing,5),Label(T("A pin excludes Gemini from shared scoring. If it fails, only AI-only mode allows public fallback.",
+                "Закреплённый Gemini не влияет на общий рейтинг. При сбое резерв через публичный DNS доступен только в режиме «Только для ИИ»."),13,Muted));
+            var pins=Add(routing,new WrapPanel());
+            foreach (var host in prefs.Hosts.Prepend(""))
+            {
+                bool picked=prefs.GeminiHost==host;
+                var pick=Btn(host==""?T("Shared DNS","Общий DNS"):host,()=>{ prefs.GeminiHost=host; Changed(); },
+                    picked?Lavender:Soft,picked?Ink:Text,13);
+                pick.Margin=new Thickness(0,8,7,0); Add(pins,pick);
+            }
+        }
+        var smart = PanelCard(content);
         Add(smart,Label(T("Smart DNS queue","Очередь Smart DNS") + $"   {prefs.Hosts.Count}/8",18,Text,true));
         Add(Stack(smart,9),Label(T("The first available server starts the session. Site checks can switch it. Keep only providers you trust.",
             "При старте используется первый доступный сервер. Проверки сайтов могут его сменить. Оставь только те серверы, которым доверяешь."),14,Muted));
@@ -221,9 +285,10 @@ internal sealed partial class MainWindow
     internal void SmokeTest()
     {
         var original=prefs;
+        foreach (bool light in new[]{false,true})
         foreach (bool ru in new[]{false,true})
         {
-            prefs=new Preferences { Russian=ru };
+            prefs=new Preferences { Russian=ru,Light=light,AiOnly=light };
             for (page=0;page<3;page++) { Render(); UpdateLayout(); }
             preview=prefs.Hosts.Select(h=>new ProviderScore(h,Preferences.Sites.Select(site=>new SiteSample(h,site,200,150,355,site=="claude.ai"?"region":null)).ToArray())).ToArray();
             page=0; Render(); UpdateLayout();

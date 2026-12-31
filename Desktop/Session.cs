@@ -13,6 +13,8 @@ internal sealed class Session(Journal log)
     public Phase State => state;
     public Stats? Stats => engine?.Snapshot();
     public ProviderScore[] Comparison => engine?.LastComparison ?? [];
+    volatile ReviewSchedule schedule = new();
+    public ReviewSchedule Schedule => schedule;
     int requested;
     volatile Task? reviewing;
     public bool Reviewing => Volatile.Read(ref requested)!=0 || reviewing is { IsCompleted:false };
@@ -55,7 +57,7 @@ internal sealed class Session(Journal log)
             Started = Environment.TickCount64;
             Link? link = null;
             bool active = false;
-            long reviewedSwitches=0, reviewAt=0, flushed=0;
+            long reviewedSwitches=0, flushed=0;
             var recovery = new Recovery();
             while (!token.IsCancellationRequested)
             {
@@ -73,7 +75,8 @@ internal sealed class Session(Journal log)
                     engine = new Engine(prefs,link?.Wifi == true,log);
                     Interlocked.Exchange(ref proxy.Engine,engine).Dispose();
                     recovery = new Recovery();
-                    reviewedSwitches=reviewAt=flushed=0;
+                    reviewedSwitches=flushed=0;
+                    schedule=new();
                     active = false;
                     Next = 0;
                 }
@@ -96,7 +99,7 @@ internal sealed class Session(Journal log)
                         log.Log($"HEALTH ok={ok} next_s={result.Seconds}");
                         if (!active)
                         {
-                            reviewAt=0;
+                            schedule=new();
                             Set(ok ? Phase.Recovering : Phase.Fallback);
                         }
                     }
@@ -116,11 +119,13 @@ internal sealed class Session(Journal log)
                         {
                             bool manual=Interlocked.Exchange(ref requested,0)!=0;
                             bool changed=switches!=reviewedSwitches;
-                            if (manual || prefs.AutoQuality && !engine.ManualChoice && (changed || Environment.TickCount64>=reviewAt))
+                            long start=Environment.TickCount64;
+                            if (manual || prefs.AutoQuality && !engine.ManualChoice && (changed || start>=schedule.Next))
                             {
                                 reviewedSwitches=switches;
-                                reviewing=CheckSites(engine,manual || reviewAt==0,manual,token);
-                                reviewAt=Environment.TickCount64+120000;
+                                bool full=manual || start>=schedule.All;
+                                schedule=schedule.After(start,full);
+                                reviewing=CheckSites(engine,full,manual,token);
                             }
                         }
                     }

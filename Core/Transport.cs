@@ -138,6 +138,7 @@ public sealed class Transport : ITransport
 
     public async Task<byte[]> Exchange(string server, byte[] request, CancellationToken token)
     {
+        if (server is "Cloudflare" or "Google") return await Doh(server,request,token);
         var c=Take(server);
         for (int attempt=0;;attempt++)
         {

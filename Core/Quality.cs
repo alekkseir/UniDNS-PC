@@ -26,14 +26,22 @@ public record SiteSample(string Server, string Host, int Code, long DnsMs, long 
     }
 }
 
-public record ProviderScore(string Server, SiteSample[] Sites)
+public sealed record ReviewSchedule(long Active=0,long All=0)
 {
-    public int Good => Sites.Count(s=>s.Good);
-    public int Fast => Sites.Count(s=>s.Good && !s.Slow);
-    public long Cost => Sites.Sum(s=>s.Good ? Math.Min(s.Total,4000) : 0L);
+    public long Next => Math.Min(Active,All);
+    public ReviewSchedule After(long start,bool full) => new(start+120000,full ? start+300000 : All);
+}
+
+public record ProviderScore(string Server, SiteSample[] Sites, bool Pinned=false)
+{
+    public DateTimeOffset Updated { get; } = DateTimeOffset.Now;
+    IEnumerable<SiteSample> Ranked => Sites.Where(s=>!Pinned || s.Host!="gemini.google.com");
+    public int Good => Ranked.Count(s=>s.Good);
+    public int Fast => Ranked.Count(s=>s.Good && !s.Slow);
+    public long Cost => Ranked.Sum(s=>s.Good ? Math.Min(s.Total,4000) : 0L);
     // Fast denials must not improve the speed tie-breaker. Missing pages
     // trigger a new comparison, never a Windows adapter rollback.
-    public bool Degraded => Sites.Any(s=>!s.Good || s.Slow);
+    public bool Degraded => Ranked.Any(s=>!s.Good || s.Slow);
     public static ProviderScore Best(ProviderScore current, IEnumerable<ProviderScore> candidates)
     {
         var top=candidates.Prepend(current).OrderByDescending(x=>x.Good)
@@ -72,6 +80,11 @@ public sealed partial class Engine
 
     public async Task<SiteSample> Measure(string host, CancellationToken ct, string? server=null)
     {
+        if (pin!="" && host=="gemini.google.com")
+        {
+            if (server!=null && server!=pin) return new(server,host,0,0,0,"pin");
+            server=pin;
+        }
         if (!Preferences.Sites.Contains(host) || server!=null && !servers.Contains(server))
             throw new ArgumentException();
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(ct,lifetime.Token);
@@ -107,7 +120,28 @@ public sealed partial class Engine
     }
 
     async Task<ProviderScore> Score(string server,CancellationToken ct) =>
-        new(server,await Task.WhenAll(Preferences.Sites.Select(s=>Measure(s,ct,server))));
+        new(server,await Task.WhenAll(Preferences.Sites.Select(s=>Measure(s,ct,server))),pin!="");
+
+    // Query only the named resolver, without visiting the website or touching ratings.
+    public async Task<Dictionary<string,bool?[]>> CheckAddresses(CancellationToken ct)
+    {
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(ct,lifetime.Token);
+        async Task<bool?> Direct(string server,string site)
+        {
+            if (pin!="" && site=="gemini.google.com" && server!=pin) return null;
+            var query=Wire.Query(site);
+            var outcome=await Try(server,query,Wire.Request(query),null,false,true,limit.Token);
+            return outcome is {Reply.Rcode:0} && outcome.Reply.Addresses.Any(Wire.Public);
+        }
+        var rows=new Dictionary<string,bool?[]>();
+        foreach (var group in servers.Chunk(4))
+        {
+            var results=await Task.WhenAll(group.Select(async s=>
+                (s,sites:await Task.WhenAll(Preferences.Sites.Select(site=>Direct(s,site))))));
+            foreach (var result in results) rows.Add(result.s,result.sites);
+        }
+        return rows;
+    }
 
     // Called on request or when the user confirms automatic site checks.
     public async Task Review(bool full,CancellationToken ct,bool userRequested=false)
@@ -129,20 +163,21 @@ public sealed partial class Engine
             var scores=new List<ProviderScore>();
             if (!full)
             {
-                var current=await Score(pool[0],token);
+                var active=await Task.WhenAll(pool.Where(s=>s==pool[0] || s==pin).Select(s=>Score(s,token)));
+                var current=active[0];
                 lock (gate)
                 {
                     if (revision!=observed) return;
                     slowRounds=current.Degraded ? slowRounds+1 : 0;
                     if (slowRounds<2 && current.Good>0)
                     {
-                        comparison=[current,.. comparison.Where(x=>x.Server!=current.Server)];
+                        comparison=[..active,..comparison.Where(x=>x.Server!=current.Server && x.Server!=pin)];
                         return;
                     }
                 }
-                scores.Add(current);
+                scores.AddRange(active);
             }
-            foreach (var group in pool.Skip(scores.Count).Chunk(4))
+            foreach (var group in pool.Except(scores.Select(x=>x.Server)).Chunk(4))
                 scores.AddRange(await Task.WhenAll(group.Select(s=>Score(s,token))));
             token.ThrowIfCancellationRequested();
             var winner=ProviderScore.Best(scores[0],scores.Skip(1));

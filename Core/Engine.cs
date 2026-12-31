@@ -8,6 +8,11 @@ namespace UniDNS;
 public sealed record Preferences
 {
     public bool AutoQuality { get; set; } = true;
+    public bool Light { get; set; }
+    public bool AiOnly { get; set; }
+    public bool GoogleWifi { get; set; }
+    public bool GoogleEthernet { get; set; }
+    public string GeminiHost { get; set; } = "";
     public bool Russian { get; set; }
     public List<string> Hosts { get; set; } = Presets.Take(4).ToList();
     public static readonly string[] Presets = ["dns.geohide.ru", "dns.malw.link", "dns.dns-ai.ru", "d.webshiftvpn.ru",
@@ -35,7 +40,11 @@ public sealed record Preferences
         return old;
     }
 
-    public Preferences Copy() => this with { Hosts=Hosts.Select(Normalize).Distinct().Take(8).ToList() };
+    public Preferences Copy()
+    {
+        var hosts=Hosts.Select(Normalize).Distinct().Take(8).ToList();
+        return this with { Hosts=hosts, GeminiHost=hosts.Contains(GeminiHost) ? GeminiHost : "" };
+    }
 }
 
 public sealed class Journal
@@ -51,7 +60,7 @@ public sealed class Journal
             lines.Clear();
             domains = names;
             until = Environment.TickCount64 + 600000;
-            Log($"START UniDNS-PC=0.3.2-alpha domains={names}");
+            Log($"START UniDNS-PC=0.3.3-alpha domains={names}");
         }
     }
     public void Stop() { lock (lines) { Log("STOP"); until = 0; } }
@@ -125,6 +134,15 @@ public record Stats(long Requests, long Errors, long Hits, long Merged, long Swi
 public sealed partial class Engine : IDisposable
 {
     readonly string[] servers;
+    readonly string[] publicDns;
+    readonly string pin;
+    readonly bool aiOnly;
+    static readonly string[] aiDomains=["chatgpt.com","openai.com","oaistatic.com","oaiusercontent.com",
+        "anthropic.com","claude.ai","claude.com","gemini.google.com"];
+    static bool Matches(string name,string host) => name==host || name.EndsWith("."+host,StringComparison.Ordinal);
+    static bool Gemini(string name) => Matches(name,"gemini.google.com") || name is
+        "generativelanguage.googleapis.com" or "robinfrontend-pa.googleapis.com" or
+        "proactivebackend-pa.googleapis.com" or "assistant-s3-pa.googleapis.com" or "assistantfrontend-pa.googleapis.com";
     readonly bool wifi;
     readonly ITransport transport;
     readonly Journal journal;
@@ -143,7 +161,11 @@ public sealed partial class Engine : IDisposable
     public Engine(Preferences config, bool wifi, Journal log, ITransport? transport = null, Func<long>? clock = null,
         Func<string,IEnumerable<IPAddress>,CancellationToken,Task<WebResult>>? website = null)
     {
-        servers = config.Copy().Hosts.ToArray();
+        var settings=config.Copy();
+        aiOnly=settings.AiOnly;
+        pin=settings.GeminiHost;
+        publicDns=(wifi ? settings.GoogleWifi : settings.GoogleEthernet) ? ["Google","Cloudflare"] : ["Cloudflare","Google"];
+        servers = settings.Hosts.Count==0 && aiOnly ? publicDns : settings.Hosts.ToArray();
         this.wifi = wifi;
         this.website = website ?? Transport.Website;
         this.transport = transport ?? new Transport();
@@ -151,7 +173,7 @@ public sealed partial class Engine : IDisposable
         journal = log;
     }
 
-    string Label(string provider) => Preferences.Presets.Contains(provider)
+    string Label(string provider) => provider is "Cloudflare" or "Google" || Preferences.Presets.Contains(provider)
         ? provider : "custom-" + (Array.IndexOf(servers,provider) + 1);
 
     Rating Get(string name)
@@ -160,8 +182,7 @@ public sealed partial class Engine : IDisposable
         return r;
     }
 
-    // One active resolver across all names. Keep the successful backup until
-    // it fails or the network changes. Never send a device query to public DoH.
+    // Rotate the shared queue independently of pins and optional public routing.
     (long Revision,string[] Pool) Order(bool probe)
     {
         lock (gate)
@@ -264,13 +285,26 @@ public sealed partial class Engine : IDisposable
     async Task<Outcome?> Resolve(byte[] b, Question q, string? key, bool test, CancellationToken ct)
     {
         var (observed,pool)=Order(test);
+        bool pinned=pin!="" && Gemini(q.Name);
+        bool separate=aiOnly && servers!=publicDns;
+        bool ordinary=separate && !Gemini(q.Name) && !aiDomains.Any(h=>Matches(q.Name,h));
+        if (pinned) pool=[pin];
+        if (separate)
+        {
+            // Demote a failed public provider during its cooldown. Keep a last
+            // resort in case both endpoints were down on the previous query.
+            string[] backups;
+            lock (gate) backups=publicDns.OrderBy(s=>Get(s).Until>clock()).ToArray();
+            pool=ordinary ? backups : [..pool,..backups];
+        }
         long start=clock();
         foreach (var server in pool)
         {
             ct.ThrowIfCancellationRequested();
-            if (!test && clock()-start>=6000) break;
+            if (!test && clock()-start>=6000 && !(separate && server==pool[^2])) break;
             var result=await Try(server,b,q,key,false,test,ct);
             if (result==null) continue;
+            if (ordinary || pinned || separate && publicDns.Contains(server)) return result;
             // Retry this request immediately but only change the entire PC after
             // an independent A probe. HTTPS/SVCB errors can be record-specific.
             if (!test)
@@ -323,12 +357,16 @@ public sealed partial class Engine : IDisposable
         // Keep the normal case at one probe. Check remaining candidates
         // concurrently on failure, then choose in priority order. This also
         // bounds the delay between heartbeats to the elevated recovery guard.
+        // In selective mode normal browsing must have a working public path.
+        var ordinary=aiOnly && servers!=publicDns
+            ? Task.WhenAll(publicDns.Select(s=>Try(s,query,q,null,true,false,ct))) : null;
         var ok=await Try(pool[0],query,q,null,true,false,ct);
         if (ok==null)
         {
             var rest=await Task.WhenAll(pool.Skip(1).Select(s=>Try(s,query,q,null,true,false,ct)));
             ok=rest.FirstOrDefault(answer=>answer!=null);
         }
+        if (ordinary!=null && !(await ordinary).Any(x=>x!=null)) return false;
         if (ok!=null) Publish(observed,ok.Server);
         return ok!=null;
     }

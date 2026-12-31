@@ -15,10 +15,25 @@ namespace UniDNS;
 
 internal sealed partial class MainWindow : Window
 {
-    static readonly SolidColorBrush Night = Paint("#0D121E"), Card = Paint("#192235"), Side = Paint("#121A29"),
-        Soft = Paint("#26334A"), Mint = Paint("#66E5C3"), Lavender = Paint("#B7AEFF"), Ink = Paint("#101826"),
-        Muted = Paint("#ABB8CD"), Text = Paint("#F0F4FA"), Warn = Paint("#FFBE99");
-    static readonly SolidColorBrush ActivePower = Paint("#173D41");
+    sealed record Palette(SolidColorBrush Night, SolidColorBrush Card, SolidColorBrush Side,
+        SolidColorBrush Soft, SolidColorBrush Mint, SolidColorBrush Lavender, SolidColorBrush Ink,
+        SolidColorBrush Muted, SolidColorBrush Text, SolidColorBrush Warn, SolidColorBrush Power);
+    static readonly Palette Dark=new(Paint("#0D121E"),Paint("#192235"),Paint("#121A29"),Paint("#26334A"),
+        Paint("#66E5C3"),Paint("#B7AEFF"),Paint("#101826"),Paint("#ABB8CD"),Paint("#F0F4FA"),Paint("#FFBE99"),Paint("#173D41"));
+    static readonly Palette Light=new(Paint("#F0F4FA"),Paint("#FFFFFF"),Paint("#E7EDF6"),Paint("#DBE5F3"),
+        Paint("#006B59"),Paint("#5944AE"),Paint("#FFFFFF"),Paint("#475972"),Paint("#142238"),Paint("#A33B0C"),Paint("#CFF5EB"));
+    Palette Colors => prefs.Light ? Light : Dark;
+    SolidColorBrush Night=>Colors.Night;
+    SolidColorBrush Card=>Colors.Card;
+    SolidColorBrush Side=>Colors.Side;
+    SolidColorBrush Soft=>Colors.Soft;
+    SolidColorBrush Mint=>Colors.Mint;
+    SolidColorBrush Lavender=>Colors.Lavender;
+    SolidColorBrush Ink=>Colors.Ink;
+    SolidColorBrush Muted=>Colors.Muted;
+    SolidColorBrush Text=>Colors.Text;
+    SolidColorBrush Warn=>Colors.Warn;
+    SolidColorBrush ActivePower=>Colors.Power;
     readonly Journal journal = new();
     readonly Forms.NotifyIcon tray = new();
     readonly Drawing.Icon icon = Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!)!;
@@ -47,7 +62,7 @@ internal sealed partial class MainWindow : Window
         return b;
     }
 
-    static TextBlock Label(string s, double size = 14, Brush? color = null, bool bold = false) => new()
+    TextBlock Label(string s, double size = 14, Brush? color = null, bool bold = false) => new()
     {
         Text = s, Foreground = color ?? Text, FontSize = size, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
         VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap
@@ -55,9 +70,9 @@ internal sealed partial class MainWindow : Window
     static T Add<T>(Panel panel,T element) where T:UIElement { panel.Children.Add(element); return element; }
     static StackPanel Stack(Panel owner, int gap = 0, bool row = false) =>
         Add(owner,new StackPanel { Orientation = row ? Orientation.Horizontal : Orientation.Vertical, Margin = new Thickness(0,gap,0,0) });
-    static Border Box(UIElement child, Brush? bg = null, double pad = 18, double radius = 16) => new()
+    Border Box(UIElement child, Brush? bg = null, double pad = 18, double radius = 16) => new()
     { Background = bg ?? Card, Padding = new Thickness(pad), CornerRadius = new CornerRadius(radius), Child = child };
-    static StackPanel PanelCard(Panel owner, int top = 14)
+    StackPanel PanelCard(Panel owner, int top = 14)
     {
         var panel = new StackPanel();
         var box = Box(panel,Card,20);
@@ -72,7 +87,7 @@ internal sealed partial class MainWindow : Window
         row.Children.Add(right);
         return row;
     }
-    static Button Btn(string title, Action run, Brush? bg = null, Brush? fg = null, double size = 14)
+    Button Btn(string title, Action run, Brush? bg = null, Brush? fg = null, double size = 14)
     {
         var frame = new FrameworkElementFactory(typeof(Border));
         frame.SetValue(Border.CornerRadiusProperty,new CornerRadius(10));
@@ -164,6 +179,7 @@ internal sealed partial class MainWindow : Window
 
     void Render()
     {
+        Background=Night; Foreground=Text;
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add(T("Open UniDNS","Открыть UniDNS"),null,(_,_) => Dispatcher.Invoke(ShowWindow));
         menu.Items.Add(T("Disconnect","Отключить"),null,(_,_) => Dispatcher.Invoke(() => cancel?.Cancel()));
@@ -176,8 +192,15 @@ internal sealed partial class MainWindow : Window
         Add(root,side);
         var foot = new StackPanel { Margin = new Thickness(17,0,17,22) };
         DockPanel.SetDock(foot,Dock.Bottom); Add(side,foot);
+        Add(foot,Btn(prefs.Light ? T("Dark theme","Тёмная тема") : T("Light theme","Светлая тема"),()=>
+        {
+            if (busy) return;
+            prefs.Light=!prefs.Light;
+            Save();
+            Render();
+        },Soft,Text)).Margin=new Thickness(0,0,0,10);
         Add(foot, Btn(T("Restore DNS","Вернуть DNS"),Restore,Soft,Lavender));
-        Add(Stack(foot,18),Label("UniDNS PC   ·   0.3.2 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
+        Add(Stack(foot,18),Label("UniDNS PC   ·   0.3.3 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
         var nav = Add(side,new StackPanel { Margin = new Thickness(14,24,14,0) });
         var brand = Stack(nav,0,true);
         var image = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle,Int32Rect.Empty,
@@ -226,7 +249,7 @@ internal sealed partial class MainWindow : Window
         var glyph = Label("\uE7E8",52,Mint);
         glyph.FontFamily = new FontFamily("Segoe MDL2 Assets");
         glyph.HorizontalAlignment = HorizontalAlignment.Center;
-        power = Box(glyph,Paint("#173D41"),0,80);
+        power = Box(glyph,ActivePower,0,80);
         power.Width = power.Height = 132;
         power.BorderThickness = new Thickness(2);
         power.Cursor = Cursors.Hand;
@@ -262,45 +285,68 @@ internal sealed partial class MainWindow : Window
     ProviderScore[] preview=[];
     ProviderScore[]? shown;
     StackPanel results=null!;
-    TextBlock summary=null!;
+    TextBlock summary=null!, countdown=null!;
     CheckBox autoQuality=null!;
-    bool testing;
+    bool testing,testingDns;
+    Button dnsTest=null!;
 
     void QualityPanel(Panel main)
     {
         var services=PanelCard(main);
         check=Btn(T("Check sites","Проверить"),CheckSites,Soft,Mint);
-        Add(Line(services,check),Label(T("AI services","ИИ-сервисы"),18,Text,true));
+        dnsTest=Btn(T("DNS test","Тест DNS"),TestAddresses,Soft,Lavender,13);
+        var buttons=new StackPanel { Orientation=Orientation.Horizontal };
+        Add(buttons,dnsTest); Add(buttons,Space(check));
+        Add(Line(services,buttons),Label(T("AI services","ИИ-сервисы"),18,Text,true));
         autoQuality=Add(Stack(services,12),new CheckBox
         {
             Content=T("Automatically choose DNS by site response","Автоподбор DNS по отклику сайтов"),
             Foreground=Text,IsChecked=prefs.AutoQuality,FontSize=14
         });
         autoQuality.Click+=(_,_)=>{ prefs.AutoQuality=autoQuality.IsChecked==true; Save(); };
-        Add(Stack(services,7),Label(T("Compares the queue on connect. Checks ChatGPT, Claude and Gemini every two minutes using the active DNS.",
-            "При подключении сравнивает очередь. Каждые две минуты проверяет ChatGPT, Claude и Gemini через активный DNS."),13,Muted));
-        summary=Add(Stack(services,14),Label("",14,Lavender,true));
+        Add(Stack(services,7),Label(T("Checks the active DNS every 2 minutes and all servers on connection and every 5 minutes.",
+            "Активный DNS проверяется каждые 2 минуты, вся очередь при подключении и каждые 5 минут."),13,Muted));
+        if (prefs.GeminiHost!="") Add(Stack(services,7),Label("Gemini · "+prefs.GeminiHost,13,Mint,true));
+        countdown=Add(Stack(services,8),Label("",13,Muted,true));
+        summary=Add(Stack(services,10),Label("",14,Lavender,true));
         results=Stack(services,8);
         shown=null;
-        Add(Stack(services,12),Label(T("Click a highlighted DNS name to use it for all sites. Check sites resumes selection. A 200 response may still hide restrictions. Sign-in is not tested.",
-            "Нажми на выделенное имя DNS, чтобы выбрать его для всех сайтов. «Проверить» возобновит подбор. Даже при 200 возможны ограничения. Вход в аккаунт не проверяется."),13,Muted));
+        Add(Stack(services,12),Label(T("Click a highlighted DNS name to switch the shared DNS. Check sites resumes selection. A 200 response may still hide restrictions. Sign-in is not tested.",
+            "Нажми на выделенное имя DNS, чтобы сменить общий сервер. «Проверить» возобновит подбор. Даже при 200 возможны ограничения. Вход в аккаунт не проверяется."),13,Muted));
     }
 
     void UpdateQuality(bool active,string current)
     {
         autoQuality.IsEnabled=!Running && !busy;
         bool pending=testing || Running && session!.Reviewing;
-        check.IsEnabled=!busy && !pending && prefs.Hosts.Count>0 && (!Running || active);
+        check.IsEnabled=!busy && !pending && (prefs.Hosts.Count>0 || prefs.AiOnly) && (!Running || active);
+        dnsTest.IsEnabled=check.IsEnabled;
+        dnsTest.Content=testingDns ? T("Testing…","Проверка…") : T("DNS test","Тест DNS");
         check.Content=pending ? T("Checking…","Проверка…") : T("Check sites","Проверить");
         var scores=Running ? session!.Comparison : preview;
         int count=scores.FirstOrDefault(x=>x.Server==current)?.Good ?? 0;
+        int total=prefs.GeminiHost==""?3:2;
+        countdown.Visibility=Visibility.Collapsed;
+        if (active && prefs.AutoQuality && !pending && session is {ManualChoice:false} live)
+        {
+            var next=live.Schedule;
+            var now=Environment.TickCount64;
+            string Time(long end)
+            {
+                long sec=Math.Max(0,(end-now+999)/1000);
+                return $"{sec/60}:{sec%60:00}";
+            }
+            countdown.Text=T($"Next check in {Time(next.Next)}   ·   All servers in {Time(next.All)}",
+                $"Проверка через {Time(next.Next)}   ·   Все серверы через {Time(next.All)}");
+            countdown.Visibility=Visibility.Visible;
+        }
         bool canChoose=active && !pending && !busy;
         string message=pending?T("Checking pages…","Проверяем страницы…"):
             scores.Length==0?T("Compare DNS for ChatGPT, Claude and Gemini","Сравни DNS для ChatGPT, Claude и Gemini"):
             !active?T("Preview only · Windows DNS is unchanged","Предпросмотр · DNS Windows не менялся"):
             session?.ManualChoice==true?T($"Manual DNS · {current} · Check sites to resume selection",$"Выбран вручную · {current} · «Проверить» вернёт подбор"):
             scores.All(x=>x.Good==0)?T("No suitable pages found. Keeping the current DNS.","Подходящих страниц нет. Оставляем текущий DNS."):
-            T($"{current} · Pages without detected errors: {count}/3",$"{current} · Страниц без обнаруженных ошибок: {count} из 3");
+            T($"{current} · Pages without detected errors: {count}/{total}",$"{current} · Страниц без обнаруженных ошибок: {count} из {total}");
         summary.Text=message;
         if (shown==scores && shownActive==current && shownChoice==canChoose) return;
         shown=scores;
@@ -309,7 +355,7 @@ internal sealed partial class MainWindow : Window
         results.Children.Clear();
         if (scores.Length==0) return;
         var grid=Add(results,new Grid());
-        foreach (double width in new[]{1.3,1,1,1})
+        foreach (double width in new[]{1.45,1,1,1,.76})
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(width,GridUnitType.Star) });
         void Cell(int row,int col,string value,Brush color,string? tip=null)
         {
@@ -319,19 +365,20 @@ internal sealed partial class MainWindow : Window
             Grid.SetRow(cell,row); Grid.SetColumn(cell,col); Add(grid,cell);
         }
         grid.RowDefinitions.Add(new RowDefinition());
-        Cell(0,0,"DNS",Muted); Cell(0,1,"ChatGPT",Muted); Cell(0,2,"Claude",Muted); Cell(0,3,"Gemini",Muted);
+        Cell(0,0,"DNS",Muted); Cell(0,1,"ChatGPT",Muted); Cell(0,2,"Claude",Muted); Cell(0,3,"Gemini",Muted); Cell(0,4,T("Updated","Обновлено"),Muted);
         int row=0;
         foreach (var score in scores)
         {
             grid.RowDefinitions.Add(new RowDefinition());
             row++;
+            Cell(row,4,score.Updated.LocalDateTime.ToString("HH:mm:ss"),Muted,score.Updated.LocalDateTime.ToString("G"));
             bool selected=active && score.Server==current;
             if (canChoose && !selected && score.Sites.Any(s=>s.Code>0))
             {
                 var choose=Btn(score.Server,()=>{ session?.Choose(score.Server); Refresh(); },Brushes.Transparent,Lavender,13);
                 choose.Content=Label(score.Server,13,Lavender,true);
                 choose.HorizontalAlignment=HorizontalAlignment.Left;
-                choose.ToolTip=T("Use for all sites until the next check or DNS failure","Для всех сайтов до ручной проверки или сбоя DNS");
+                choose.ToolTip=T("Use until the next check or DNS failure","До ручной проверки или сбоя DNS");
                 Grid.SetRow(choose,row);
                 Add(grid,choose);
             }
@@ -340,6 +387,7 @@ internal sealed partial class MainWindow : Window
             {
                 var item=score.Sites[i];
                 string unit=T("ms","мс");
+                if (item.Error=="pin") { Cell(row,i+1,"—",Muted,"Gemini · "+prefs.GeminiHost); continue; }
                 string value=item.Good?$"{item.Code} · {item.Total} {unit}":item.Summary(prefs.Russian);
                 string status=item.Code==0?"":$"HTTP {item.Code} · ";
                 Cell(row,i+1,value,item.Good && !item.Slow?Lavender:Warn,$"{status}DNS {item.DnsMs} {unit} · HTTPS {item.WebMs} {unit}");
@@ -373,6 +421,7 @@ internal sealed partial class MainWindow : Window
         int wait = (int)Math.Max(0,((session?.Next ?? 0)-Environment.TickCount64+999)/1000);
         status.Text = phase switch
         {
+            Phase.Active when prefs.Hosts.Count==0 => T("Public DNS is active","Публичный DNS активен"),
             Phase.Active => T("Smart DNS is active","Smart DNS активен"),
             Phase.Starting => T("Preparing DNS…","Подготовка DNS…"),
             Phase.Checking => T("Checking servers…","Проверка серверов…"),
@@ -383,7 +432,7 @@ internal sealed partial class MainWindow : Window
             Phase.Consent => T("Connection cancelled","Подключение отменено"),
             Phase.Restore => T("Check DNS settings","Проверь настройки DNS"),
             Phase.Failure => T("Could not connect","Не удалось подключиться"),
-            _ when prefs.Hosts.Count==0 => T("Add a DNS server","Добавь сервер DNS"),
+            _ when prefs.Hosts.Count==0 && !prefs.AiOnly => T("Add a DNS server","Добавь сервер DNS"),
             _ => T("Ready to connect","Готово к подключению")
         };
         help.Text = phase switch
@@ -393,7 +442,10 @@ internal sealed partial class MainWindow : Window
             Phase.Recovering => T("First check passed. Confirming recovery…","Первая проверка прошла. Проверяем ещё раз…"),
             Phase.Conflict => T("Check port 53 and other DNS apps. ","Проверь порт 53 и другие DNS-приложения. ") + session?.Detail,
             Phase.Restore or Phase.Failure => T("Use Restore DNS and check adapter settings. ","Нажми «Вернуть DNS» и проверь параметры адаптера. ") + session?.Detail,
-            _ when prefs.Hosts.Count==0 => T("Open DNS servers to build your queue.","Открой «Серверы DNS» и добавь сервер в очередь."),
+            _ when prefs.Hosts.Count==0 && !prefs.AiOnly => T("Open DNS servers to build your queue.","Открой «Серверы DNS» и добавь сервер в очередь."),
+            _ when prefs.AiOnly => prefs.Hosts.Count==0 ? T("Public DNS over HTTPS only.","Только публичные DNS через HTTPS.") :
+                T("Smart DNS for AI. Other domains use public DNS over HTTPS.","Smart DNS для ИИ. Другие домены используют публичный DNS через HTTPS."),
+            _ when prefs.GeminiHost!="" => T($"Gemini uses {prefs.GeminiHost}. Other sites use the shared DNS.",$"Gemini использует {prefs.GeminiHost}. Остальные сайты используют общий DNS."),
             _ => T("One queue for all Windows DNS queries on the main adapter. No VPN or account required.",
                 "Единая очередь для всех DNS-запросов Windows на основном адаптере. VPN и аккаунт не нужны.")
         };
@@ -404,6 +456,6 @@ internal sealed partial class MainWindow : Window
         switches.Text = (s?.Switches ?? 0).ToString();
 
         net.Text = (Running ? session?.Network + "     ·     " : "") + T("Priority   ","Приоритет   ") +
-            (prefs.Hosts.Count == 0 ? T("Off","Выкл.") : string.Join("  →  ",prefs.Hosts));
+            (prefs.Hosts.Count == 0 ? (prefs.AiOnly ? T("Public DNS","Публичный DNS") : T("Off","Выкл.")) : string.Join("  →  ",prefs.Hosts));
     }
 }
