@@ -12,6 +12,19 @@ internal sealed class Session(Journal log)
     public string Network => network;
     public Phase State => state;
     public Stats? Stats => engine?.Snapshot();
+    public ProviderScore[] Comparison => engine?.LastComparison ?? [];
+    int requested;
+    volatile Task? reviewing;
+    public bool Reviewing => Volatile.Read(ref requested)!=0 || reviewing is { IsCompleted:false };
+    public void CheckNow() => Interlocked.Exchange(ref requested,1);
+
+    async Task CheckSites(Engine current,bool full,CancellationToken token)
+    {
+        try { await current.Review(full,token); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { log.Log("QUALITY error="+ex.GetType().Name); }
+    }
+
     public long Next;
     public long Started;
     public string Detail = "";
@@ -37,6 +50,7 @@ internal sealed class Session(Journal log)
             Started = Environment.TickCount64;
             Link? link = null;
             bool active = false;
+            long reviewedSwitches=0, reviewAt=0, flushed=0;
             var recovery = new Recovery();
             while (!token.IsCancellationRequested)
             {
@@ -54,6 +68,7 @@ internal sealed class Session(Journal log)
                     engine = new Engine(prefs,link?.Wifi == true,log);
                     Interlocked.Exchange(ref proxy.Engine,engine).Dispose();
                     recovery = new Recovery();
+                    reviewedSwitches=reviewAt=flushed=0;
                     active = false;
                     Next = 0;
                 }
@@ -74,15 +89,36 @@ internal sealed class Session(Journal log)
                         active = result.Active;
                         Next = Environment.TickCount64 + result.Seconds * 1000;
                         log.Log($"HEALTH ok={ok} next_s={result.Seconds}");
-                        if (!active) Set(ok ? Phase.Recovering : Phase.Fallback);
+                        if (!active)
+                        {
+                            reviewAt=0;
+                            Set(ok ? Phase.Recovering : Phase.Fallback);
+                        }
                     }
-                    if (!await guard.Sync(active ? link : null))
+                    long switches=engine.Snapshot().Switches;
+                    if (!await guard.Sync(active ? link : null,active && switches!=flushed))
                     {
                         active = false;
                         Next = 0;
                         Set(Phase.Waiting);
                     }
-                    else if (active) Set(Phase.Active);
+                    else if (active)
+                    {
+                        if (guard.FlushFailed) log.Log("SWITCH windows_cache=flush_failed");
+                        flushed=switches;
+                        Set(Phase.Active);
+                        if (reviewing is not { IsCompleted:false })
+                        {
+                            bool manual=Interlocked.Exchange(ref requested,0)!=0;
+                            bool changed=switches!=reviewedSwitches;
+                            if (manual || prefs.AutoQuality && (changed || Environment.TickCount64>=reviewAt))
+                            {
+                                reviewedSwitches=switches;
+                                reviewing=CheckSites(engine,manual || reviewAt==0,token);
+                                reviewAt=Environment.TickCount64+120000;
+                            }
+                        }
+                    }
                 }
                 await Task.Delay(2000, token);
             }

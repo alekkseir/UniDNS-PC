@@ -49,7 +49,7 @@ internal sealed class WindowsDns : IAdapterStore
     [DllImport("iphlpapi.dll")]
     static extern uint SetInterfaceDnsSettings(Guid id, ref Settings settings);
     [DllImport("dnsapi.dll")]
-    static extern bool DnsFlushResolverCache();
+    internal static extern bool DnsFlushResolverCache();
 
     // NameServer is the static override. Do not copy the current DHCP lease
     // into the static configuration on disconnect.

@@ -35,11 +35,10 @@ internal sealed partial class MainWindow : Window
     string T(string en, string ru) => prefs.Russian ? ru : en;
     string[] Pages => [T("Connection","Подключение"),T("DNS servers","Серверы DNS"),T("Diagnostics","Диагностика")];
     TextBlock status = null!, help = null!, server = null!, queries = null!, switches = null!, net = null!,
-        site1 = null!, site2 = null!, site3 = null!, stats = null!, logPreview = null!, recording = null!;
+        stats = null!, logPreview = null!, recording = null!;
     Border power = null!;
     Button toggle = null!, check = null!;
-    string? siteServer;
-    readonly string[] siteValues = ["—","—","—"];
+
 
     static SolidColorBrush Paint(string hex)
     {
@@ -178,7 +177,7 @@ internal sealed partial class MainWindow : Window
         var foot = new StackPanel { Margin = new Thickness(17,0,17,22) };
         DockPanel.SetDock(foot,Dock.Bottom); Add(side,foot);
         Add(foot, Btn(T("Restore DNS","Вернуть DNS"),Restore,Soft,Lavender));
-        Add(Stack(foot,18),Label("UniDNS PC   ·   0.3.0 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
+        Add(Stack(foot,18),Label("UniDNS PC   ·   0.3.1 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
         var nav = Add(side,new StackPanel { Margin = new Thickness(14,24,14,0) });
         var brand = Stack(nav,0,true);
         var image = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle,Int32Rect.Empty,
@@ -256,20 +255,85 @@ internal sealed partial class MainWindow : Window
         server.TextWrapping=TextWrapping.NoWrap;
         queries = Stat(T("Queries","Запросы"));
         switches = Stat(T("Switches","Смены DNS"));
-        var services = PanelCard(main);
-        check = Btn(T("Check sites","Проверить"),CheckSites,Soft,Mint);
-        Add(Line(services,check),Label(T("AI services","ИИ-сервисы"),18,Text,true));
-        TextBlock Site(string title)
-        {
-            var value = Label("—",14,Lavender,true);
-            Add(Line(services,value,15),Label(title,15));
-            return value;
-        }
-        site1 = Site("ChatGPT"); site2 = Site("Claude"); site3 = Site("Gemini");
-        Add(Stack(services,18),Label(T("Checks use the active server or test the queue when disconnected. HTTP responses do not confirm account access.",
-            "Проверка использует активный сервер, а до подключения — очередь. HTTP-ответ не подтверждает доступ к аккаунту."),13,Muted));
+        QualityPanel(main);
         net = Add(Stack(main,16),Label("",13,Muted));
     }
+
+    ProviderScore[] preview=[];
+    ProviderScore[]? shown;
+    StackPanel results=null!;
+    TextBlock summary=null!;
+    CheckBox autoQuality=null!;
+    bool testing;
+
+    void QualityPanel(Panel main)
+    {
+        var services=PanelCard(main);
+        check=Btn(T("Check sites","Проверить"),CheckSites,Soft,Mint);
+        Add(Line(services,check),Label(T("AI services","ИИ-сервисы"),18,Text,true));
+        autoQuality=Add(Stack(services,12),new CheckBox
+        {
+            Content=T("Automatically choose DNS by site response","Автоподбор DNS по отклику сайтов"),
+            Foreground=Text,IsChecked=prefs.AutoQuality,FontSize=14
+        });
+        autoQuality.Click+=(_,_)=>{ prefs.AutoQuality=autoQuality.IsChecked==true; Save(); };
+        Add(Stack(services,7),Label(T("Compares the queue on connect. Checks ChatGPT, Claude and Gemini every two minutes using the active DNS.",
+            "При подключении сравнивает очередь. Каждые две минуты проверяет ChatGPT, Claude и Gemini через активный DNS."),13,Muted));
+        summary=Add(Stack(services,14),Label("",14,Lavender,true));
+        results=Stack(services,8);
+        shown=null;
+        Add(Stack(services,12),Label(T("Check sites compares all providers. While connected it can switch DNS. Times include DNS and HTTPS. HTTP status cannot verify sign-in.",
+            "«Проверить» сравнивает всю очередь и при подключении может сменить DNS. Время включает DNS и HTTPS. HTTP-код не подтверждает доступ к аккаунту."),13,Muted));
+    }
+
+    void UpdateQuality(bool active,string current)
+    {
+        autoQuality.IsEnabled=!Running && !busy;
+        bool pending=testing || Running && session!.Reviewing;
+        check.IsEnabled=!busy && !pending && prefs.Hosts.Count>0 && (!Running || active);
+        check.Content=pending ? T("Checking…","Проверка…") : T("Check sites","Проверить");
+        var scores=Running ? session!.Comparison : preview;
+        string message=pending?T("Measuring response times…","Измеряем время ответа…"):
+            scores.Length==0?T("Compare DNS for ChatGPT, Claude and Gemini","Сравни DNS для ChatGPT, Claude и Gemini"):
+            !active?T("Preview only · Windows DNS is unchanged","Предпросмотр · DNS Windows не менялся"):
+            scores.All(x=>x.Good==0)?T("No provider returned a 2xx or 3xx. DNS unchanged.","Нет ответов 2xx или 3xx. DNS не менялся."):
+            scores[0].Server!=current?T($"Switched to {current}",$"Выбран {current}"):
+            T("No better option found · keeping current DNS","Лучшего варианта нет · оставляем текущий DNS");
+        summary.Text=message;
+        if (shown==scores && shownActive==current) return;
+        shown=scores;
+        shownActive=current;
+        results.Children.Clear();
+        if (scores.Length==0) return;
+        var grid=Add(results,new Grid());
+        foreach (double width in new[]{1.3,1,1,1})
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(width,GridUnitType.Star) });
+        void Cell(int row,int col,string value,Brush color,string? tip=null)
+        {
+            var cell=Label(value,13,color,row==0 || col==0);
+            cell.Margin=new Thickness(0,5,6,5);
+            cell.ToolTip=tip;
+            Grid.SetRow(cell,row); Grid.SetColumn(cell,col); Add(grid,cell);
+        }
+        grid.RowDefinitions.Add(new RowDefinition());
+        Cell(0,0,"DNS",Muted); Cell(0,1,"ChatGPT",Muted); Cell(0,2,"Claude",Muted); Cell(0,3,"Gemini",Muted);
+        int row=0;
+        foreach (var score in scores)
+        {
+            grid.RowDefinitions.Add(new RowDefinition());
+            row++;
+            bool selected=active && score.Server==current;
+            Cell(row,0,(selected?"● ":"")+score.Server,selected?Mint:Text);
+            for (int i=0;i<score.Sites.Length;i++)
+            {
+                var item=score.Sites[i];
+                string unit=T("ms","мс");
+                string value=item.Code==0?item.Summary(prefs.Russian):$"{item.Code} · {item.Total} {unit}";
+                Cell(row,i+1,value,item.Good && !item.Slow?Mint:Warn,$"DNS {item.DnsMs} {unit} · HTTPS {item.WebMs} {unit}");
+            }
+        }
+    }
+    string shownActive="";
 
     void Refresh()
     {
@@ -291,7 +355,7 @@ internal sealed partial class MainWindow : Window
         toggle.Background = Running ? Soft : Mint;
         toggle.Foreground = Running ? Text : Ink;
         toggle.IsEnabled = !busy && phase != Phase.Stopping;
-        check.IsEnabled = !busy && prefs.Hosts.Count>0 && (!Running || active);
+
         int wait = (int)Math.Max(0,((session?.Next ?? 0)-Environment.TickCount64+999)/1000);
         status.Text = phase switch
         {
@@ -321,14 +385,10 @@ internal sealed partial class MainWindow : Window
         };
         server.Text = active ? s?.Smart ?? "—" : "Windows";
         server.ToolTip=server.Text;
-        if (siteServer!=null && (!active || siteServer!=server.Text))
-        {
-            siteServer=null;
-            Array.Fill(siteValues,"—");
-        }
+        UpdateQuality(active,server.Text);
         queries.Text = (s?.Requests ?? 0).ToString("N0");
         switches.Text = (s?.Switches ?? 0).ToString();
-        site1.Text=siteValues[0]; site2.Text=siteValues[1]; site3.Text=siteValues[2];
+
         net.Text = (Running ? session?.Network + "     ·     " : "") + T("Priority   ","Приоритет   ") +
             (prefs.Hosts.Count == 0 ? T("Off","Выкл.") : string.Join("  →  ",prefs.Hosts));
     }

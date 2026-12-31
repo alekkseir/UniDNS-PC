@@ -7,6 +7,7 @@ namespace UniDNS;
 
 public sealed record Preferences
 {
+    public bool AutoQuality { get; set; } = true;
     public bool Russian { get; set; }
     public List<string> Hosts { get; set; } = Presets.Take(4).ToList();
     public static readonly string[] Presets = ["dns.geohide.ru", "dns.malw.link", "dns.dns-ai.ru", "d.webshiftvpn.ru",
@@ -50,7 +51,7 @@ public sealed class Journal
             lines.Clear();
             domains = names;
             until = Environment.TickCount64 + 600000;
-            Log($"START UniDNS-PC=0.3.0-alpha domains={names}");
+            Log($"START UniDNS-PC=0.3.1-alpha domains={names}");
         }
     }
     public void Stop() { lock (lines) { Log("STOP"); until = 0; } }
@@ -121,7 +122,7 @@ public record Outcome(string Server, byte[] Data, Reply Reply, bool Cached = fal
 public record Stats(long Requests, long Errors, long Hits, long Merged, long Switches, long Ms,
     string Smart, string[] Ratings);
 
-public sealed class Engine : IDisposable
+public sealed partial class Engine : IDisposable
 {
     readonly string[] servers;
     readonly bool wifi;
@@ -139,10 +140,12 @@ public sealed class Engine : IDisposable
     int urgent;
     public bool NeedsProbe => Interlocked.Exchange(ref urgent, 0) != 0;
 
-    public Engine(Preferences config, bool wifi, Journal log, ITransport? transport = null, Func<long>? clock = null)
+    public Engine(Preferences config, bool wifi, Journal log, ITransport? transport = null, Func<long>? clock = null,
+        Func<string,IEnumerable<IPAddress>,CancellationToken,Task<int>>? website = null)
     {
         servers = config.Copy().Hosts.ToArray();
         this.wifi = wifi;
+        this.website = website ?? Transport.Website;
         this.transport = transport ?? new Transport();
         this.clock = clock ?? (() => Environment.TickCount64);
         journal = log;
@@ -166,7 +169,9 @@ public sealed class Engine : IDisposable
             long now = clock();
             int index=selected==null ? 0 : Array.IndexOf(servers,selected);
             var pool=servers.Skip(index).Concat(servers.Take(index));
-            return (revision,pool.Where(h=>probe || Get(h).Until<=now).ToArray());
+            // Keep failed site checks behind other backups for this session.
+            return (revision,pool.Where(h=>probe || h==selected || Get(h).Until<=now)
+                .OrderBy(h=>h!=selected && LastComparison.Any(x=>x.Server==h && x.Good==0)).ToArray());
         }
     }
 
@@ -223,7 +228,16 @@ public sealed class Engine : IDisposable
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
-            if (!test) lock (gate) Get(server).Update(start, clock(), false);
+            if (!test)
+            {
+                lock (gate)
+                {
+                    if (probe || server!=selected && (q.Type is 1 or 28)) Get(server).Update(start,clock(),false);
+                    else Get(server).Bad++;
+                    if (!probe && server==selected && (q.Type is 1 or 28))
+                        Interlocked.Exchange(ref urgent,1);
+                }
+            }
             journal.Log($"{tag} error={(ex is OperationCanceledException ? "timeout" : ex.GetType().Name)} ms={clock()-start}", q.Name);
             return null;
         }
@@ -240,6 +254,7 @@ public sealed class Engine : IDisposable
                 switches++;
                 journal.Log($"SWITCH from={Label(selected)} to={Label(server)}");
             }
+            cache.Clear();
             selected=server;
             revision++;
         }
@@ -255,7 +270,16 @@ public sealed class Engine : IDisposable
             if (!test && clock()-start>=6000) break;
             var result=await Try(server,b,q,key,false,test,ct);
             if (result==null) continue;
-            if (!test) Publish(observed,server);
+            // Retry this request immediately but only change the entire PC after
+            // an independent A probe. HTTPS/SVCB errors can be record-specific.
+            if (!test)
+            {
+                lock (gate)
+                {
+                    if (selected==null) Publish(observed,server);
+                    else if (server!=selected) journal.Log($"RETRY type={q.Type} via={Label(server)}",q.Name);
+                }
+            }
             return result;
         }
         return null;
@@ -279,7 +303,7 @@ public sealed class Engine : IDisposable
         lock (gate)
         {
             requests++;
-            if (result == null) { errors++; Interlocked.Exchange(ref urgent,1); }
+            if (result == null) { errors++; if (q.Type is 1 or 28) Interlocked.Exchange(ref urgent,1); }
             else { elapsed += clock()-start; if (result.Cached) hits++; }
         }
         if (result == null) return Wire.Error(b,q);
@@ -312,32 +336,6 @@ public sealed class Engine : IDisposable
     {
         var b = Wire.Query("example.com");
         return await Try(Preferences.Normalize(host),b,Wire.Request(b),null,true,true,ct) != null;
-    }
-
-    public async Task<string> CheckSite(string host, CancellationToken ct, string? server = null)
-    {
-        if (!Preferences.Sites.Contains(host)) throw new ArgumentException();
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(14000);
-        var b = Wire.Query(host);
-        string via = "";
-        try
-        {
-            if (server!=null && !servers.Contains(server)) return "DNS ×";
-            var answer = server==null
-                ? await Resolve(b,Wire.Request(b),null,true,limit.Token)
-                : await Try(server,b,Wire.Request(b),null,false,true,limit.Token);
-            if (answer == null) return "DNS ×";
-            via = answer.Server;
-            int code = await Transport.Website(host, answer.Reply.Addresses, limit.Token);
-            journal.Log($"HTTPS site={host} via={Label(via)} code={code}");
-            return $"HTTP {code} · {via}";
-        }
-        catch (Exception ex)
-        {
-            journal.Log($"HTTPS site={host} error={ex.GetType().Name}");
-            return "× " + via;
-        }
     }
 
     public Stats Snapshot()

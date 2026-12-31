@@ -30,6 +30,8 @@ internal sealed partial class MainWindow
         if (prefs.Hosts.Count==0) { page=1; Render(); return; }
         if (!Confirm(T("Use this queue for all Windows DNS queries on the main adapter? Providers see domain names and may proxy connections. Windows DNS returns during outages and on disconnect. Closing the window keeps UniDNS in the tray.",
             "Передавать все DNS-запросы Windows на основном адаптере через эту очередь? Серверы видят домены и могут перенаправлять соединения. При сбое или отключении вернётся DNS Windows. Закрытие окна свернёт UniDNS в трей.")
+            +(prefs.AutoQuality?T("\nAuto-selection will check the three AI sites through these providers on connect and periodically through the active server.",
+                "\nАвтоподбор проверит три ИИ-сайта через эти серверы при подключении и будет периодически проверять их через активный DNS."):"")
             +"\n\n"+string.Join("  →  ",prefs.Hosts))) return;
         Save();
         cancel?.Dispose();
@@ -37,7 +39,7 @@ internal sealed partial class MainWindow
         var token = cancel.Token;
         session = new(journal);
         var current = session;
-        Array.Fill(siteValues,"—");
+        preview=[];
         work = Task.Run(() => current.Run(prefs.Copy(),token));
         Refresh();
         await work;
@@ -66,28 +68,30 @@ internal sealed partial class MainWindow
 
     async void CheckSites()
     {
-        if (busy || prefs.Hosts.Count==0) return;
-        if (Running && session?.State!=Phase.Active) return;
-        busy=true;
-        siteServer=Running ? session?.Stats?.Smart : null;
-        string? selected=siteServer;
-        Array.Fill(siteValues,"…");
+        if (busy || prefs.Hosts.Count==0 || closing) return;
+        if (Running)
+        {
+            if (session?.State==Phase.Active) session.CheckNow();
+            Refresh();
+            return;
+        }
+        busy=testing=true;
         Refresh();
         try
         {
-            using var e = new Engine(prefs,Link.Current()?.Wifi == true,journal);
-            var results = await Task.WhenAll(Preferences.Sites.Select(s => e.CheckSite(s,CancellationToken.None,selected)));
-            if (selected==siteServer) results.CopyTo(siteValues,0);
+            using var e=new Engine(prefs,Link.Current()?.Wifi==true,journal);
+            await e.Review(true,CancellationToken.None);
+            preview=e.LastComparison;
         }
-        catch { Array.Fill(siteValues,"×"); }
-        finally { busy=false; Refresh(); }
+        catch { if (!closing) Info(T("Comparison failed.","Не удалось сравнить DNS.")); }
+        finally { busy=testing=false; Refresh(); }
     }
 
     void Changed()
     {
         prefs=prefs.Copy();
         Save();
-        Array.Fill(siteValues,"—");
+        preview=[];
         Render();
     }
 
@@ -102,8 +106,8 @@ internal sealed partial class MainWindow
         content.IsEnabled = !Running && !busy;
         var smart = PanelCard(content,Running?12:0);
         Add(smart,Label(T("Smart DNS queue","Очередь Smart DNS") + $"   {prefs.Hosts.Count}/8",18,Text,true));
-        Add(Stack(smart,9),Label(T("The first working server handles all lookups. A backup stays active until it fails or you reconnect. Keep only providers you trust.",
-            "Первый доступный сервер обрабатывает все запросы. Резервный остаётся активным до сбоя или переподключения. Оставь только те серверы, которым доверяешь."),14,Muted));
+        Add(Stack(smart,9),Label(T("The first available server starts the session. Site checks can switch it. Keep only providers you trust.",
+            "При старте используется первый доступный сервер. Проверки сайтов могут его сменить. Оставь только те серверы, которым доверяешь."),14,Muted));
         foreach (var host in prefs.Hosts)
         {
             var actions = new StackPanel { Orientation=Orientation.Horizontal };
@@ -221,6 +225,9 @@ internal sealed partial class MainWindow
         {
             prefs=new Preferences { Russian=ru };
             for (page=0;page<3;page++) { Render(); UpdateLayout(); }
+            preview=prefs.Hosts.Select(h=>new ProviderScore(h,Preferences.Sites.Select(site=>new SiteSample(h,site,200,150,355,null)).ToArray())).ToArray();
+            page=0; Render(); UpdateLayout();
+            preview=[];
             prefs.Hosts.Clear();
             page=0; Render(); UpdateLayout();
             page=1; Render(); UpdateLayout();

@@ -54,7 +54,7 @@ internal static class Guard
                 string? command = await input.ReadLineAsync(timeout.Token);
                 if (command is null or "STOP") break;
                 if (command == "PAUSE") lease.Restore();
-                else if (command.StartsWith("ON ") && Guid.TryParse(command[3..],out var target))
+                else if ((command.StartsWith("ON ") || command.StartsWith("SW ")) && Guid.TryParse(command[3..],out var target))
                 {
                     var link = Link.Current();
                     if (link == null || link.Id != target)
@@ -66,6 +66,11 @@ internal static class Guard
                     var set = new List<Binding> { new(link.Id,false) };
                     if (link.IPv6) set.Add(new(link.Id,true));
                     lease.Acquire(set);
+                    if (command.StartsWith("SW ") && !WindowsDns.DnsFlushResolverCache())
+                    {
+                        await output.WriteLineAsync("STALE");
+                        continue;
+                    }
                 }
                 else return 4;
                 await output.WriteLineAsync("OK");
@@ -118,13 +123,17 @@ internal sealed class GuardClient : IAsyncDisposable
         if (await reader.ReadLineAsync(timeout.Token) != "READY") throw new IOException("Recovery failed");
     }
 
-    public async Task<bool> Sync(Link? link)
+    public bool FlushFailed { get; private set; }
+    public async Task<bool> Sync(Link? link, bool switched=false)
     {
         using var timeout = new CancellationTokenSource(10000);
-        await writer!.WriteLineAsync((link == null ? "PAUSE" : $"ON {link.Id}").AsMemory(),timeout.Token);
-        return await reader!.ReadLineAsync(timeout.Token) switch
+        string command=link==null ? "PAUSE" : (switched?"SW ":"ON ")+link.Id;
+        await writer!.WriteLineAsync(command.AsMemory(),timeout.Token);
+        var answer=await reader!.ReadLineAsync(timeout.Token);
+        FlushFailed=answer=="STALE";
+        return answer switch
         {
-            "OK" => true, "CHANGED" => false, _ => throw new IOException("Guard disconnected")
+            "OK" or "STALE" => true, "CHANGED" => false, _ => throw new IOException("Guard disconnected")
         };
     }
 

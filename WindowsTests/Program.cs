@@ -27,6 +27,8 @@ using (var listener=new Proxy(engine,log,53,Socket.OSSupportsIPv6))
     if (result.Length!=1 || !result[0].Equals(IPAddress.Parse("192.0.2.42")))
         throw new IOException("Windows did not use the test listener");
     Console.WriteLine("PASS  Windows DNS used the local listener.");
+    if (!await guard.Sync(link,true) || guard.FlushFailed) throw new IOException("Cache flush failed");
+    Console.WriteLine("PASS  Provider switch flushed Windows DNS.");
     if (!await guard.Sync(null) || store.Read(v4)!=original4 || store.Read(v6)!=original6)
         throw new IOException("Pause did not restore original DNS");
     if (!await guard.Sync(link)) throw new IOException("Resume failed");

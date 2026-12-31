@@ -79,13 +79,17 @@ static class Tests
     {
         public readonly List<string> Calls=[];
         public int Delay;
+        public bool SeparateAddresses,Fail65;
         public readonly HashSet<string> Bad=[];
         public async Task<byte[]> Exchange(string server,byte[] request,CancellationToken ct)
         {
             lock(Calls) Calls.Add(server);
             if (Delay>0) await Task.Delay(Delay,ct);
             if (Bad.Contains(server)) throw new IOException();
-            return Answer(request);
+            if (Fail65 && server=="one.example" && Wire.Request(request).Type==65) throw new InvalidDataException();
+            var data=Answer(request);
+            if (SeparateAddresses) data[^1]=server switch { "one.example"=>1, "two.example"=>2, _=>3 };
+            return data;
         }
         public void Dispose() { }
     }
@@ -126,14 +130,16 @@ static class Tests
         stub.Bad.Add("one.example");
         await engine.Answer(q2,true);
         Check(stub.Calls.TakeLast(2).SequenceEqual(["one.example","two.example"]),"expiry and smart failover");
+        Check(engine.NeedsProbe && await engine.Probe(default),"persistent address failure triggers confirmed failover");
         await engine.Answer(Wire.Query("claude.ai"),true);
-        Check(stub.Calls.Count==9 && stub.Calls.Last()=="two.example","different domain uses new provider");
+        Check(stub.Calls.Count==12 && stub.Calls.Last()=="two.example","different domain uses new provider");
         now+=6500;
         stub.Bad.Clear();
         Check(await engine.Probe(default) && stub.Calls.Last()=="two.example","backup retained after cooldown");
         stub.Bad.Add("two.example");
         await engine.Answer(Wire.Query("another.example"),true);
-        Check(stub.Calls.TakeLast(2).SequenceEqual(["two.example","three.example"]) && engine.Snapshot().Switches==2,"advance to next in queue");
+        Check(stub.Calls.TakeLast(2).SequenceEqual(["two.example","three.example"]) &&
+            engine.NeedsProbe && await engine.Probe(default) && engine.Snapshot().Switches==2,"advance to next in queue");
         Check(!log.Snapshot().Contains("private.example") && !log.Snapshot().Contains("one.example"),"redacted logs");
         log.Stop();
         log.Start(true);
@@ -160,6 +166,70 @@ static class Tests
             && fresh.Snapshot().Smart=="two.example","manual tests leave session unchanged");
         using var empty=new Engine(new() { Hosts=[] },false,log,stub);
         Check(!await empty.Probe(default),"empty queue cannot activate");
+    }
+
+    static async Task QualityTests()
+    {
+        var config=new Preferences { Hosts=["one.example","two.example","three.example"] };
+        var journal=new Journal();
+        journal.Start(false);
+        var stub=new Stub { SeparateAddresses=true };
+        int mode=0;
+        Task<int> Website(string host,IEnumerable<IPAddress> ips,CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            byte resolver=ips.Single().GetAddressBytes()[3];
+            if (mode==3 || (mode==0 && resolver==1) || (mode==2 && resolver==2 && host=="chatgpt.com"))
+                throw new TaskCanceledException();
+            return Task.FromResult(mode==1 || host=="claude.ai" && resolver!=3 ? 403 : 200);
+        }
+        using var e=new Engine(config,false,journal,stub,website:Website);
+        Check(await e.Probe(default),"initial provider responds to DNS");
+        stub.Fail65=true;
+        var q=Wire.Query("parallel.example",65);
+        await e.Answer(q,true);
+        await e.Answer(Wire.Query("parallel.example"),true);
+        Check(stub.Calls.TakeLast(3).SequenceEqual(["one.example","two.example","one.example"]) &&
+            !e.NeedsProbe && e.Snapshot().Smart=="one.example","single HTTPS-record error leaves A resolver intact");
+        stub.Fail65=false;
+        stub.Bad.Add("one.example");
+        await e.Answer(Wire.Query("brief.example"),true);
+        stub.Bad.Clear();
+        Check(e.NeedsProbe && await e.Probe(default) && e.Snapshot().Switches==0,"transient A error confirmed before switching");
+        await e.Review(true,default);
+        Check(e.Snapshot().Smart=="three.example" && e.Snapshot().Switches==1,"manual check switches despite successful DNS");
+        Check(e.LastComparison[0].Sites.All(s=>s.Error=="timeout") && e.LastComparison[1].Good==2 &&
+            e.LastComparison[2].Good==3,"timeout and HTTP denial are distinct");
+        Check(journal.Snapshot().Contains("dns_ms=") && journal.Snapshot().Contains("https_ms=") &&
+            !journal.Snapshot().Contains("one.example"),"timings and redaction");
+        await e.Answer(Wire.Query("parallel.example"),true);
+        Check(stub.Calls.Last()=="three.example","new active server receives the next real query");
+        mode=1;
+        await e.Review(true,default);
+        Check(e.Snapshot().Switches==1 && e.LastComparison.All(x=>x.Good==0),"all return HTTP 403, no futile switch");
+        mode=3;
+        await e.Review(true,default);
+        Check(e.Snapshot().Switches==1,"all HTTPS routes time out, no futile switch");
+        mode=0;
+        using var auto=new Engine(config,false,journal,stub,website:Website);
+        await auto.Probe(default);
+        await auto.Review(false,default);
+        Check(auto.Snapshot().Smart=="three.example","all sites time out, automatic comparison is immediate");
+        using var partial=new Engine(new(){ Hosts=["two.example","three.example"] },false,journal,stub,website:Website);
+        mode=2;
+        await partial.Probe(default);
+        await partial.Review(false,default);
+        Check(partial.Snapshot().Switches==0,"one partial slowdown waits for confirmation");
+        await partial.Review(false,default);
+        Check(partial.Snapshot().Smart=="three.example","repeated partial slowdown selects working backup");
+        ProviderScore Sample(string server,int ms)=>new(server,Preferences.Sites.Select(h=>new SiteSample(server,h,200,100,ms,null)).ToArray());
+        var first=Sample("one.example",500);
+        Check(ProviderScore.Best(first,[Sample("two.example",420)])==first,"ignore small jitter");
+        Check(ProviderScore.Best(Sample("one.example",2900),[first])==first,"prefer responsive HTTPS over slow proxy");
+        using var cts=new CancellationTokenSource();
+        cts.Cancel();
+        try { await e.Review(true,cts.Token); throw new Exception("cancel ignored"); }
+        catch (OperationCanceledException) { Check(e.Snapshot().Switches==1,"cancelled comparison cannot switch DNS"); }
     }
 
     static async Task Providers()
@@ -209,6 +279,7 @@ static class Tests
         if (args is ["--providers"]) { await Providers(); return; }
         Lease();
         await Routing();
+        await QualityTests();
         await SocketTests();
         var r=new Recovery();
         Check(r.Check(false,true,false)==(true,1),"confirm one transient failure");
