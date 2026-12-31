@@ -28,12 +28,14 @@ internal sealed partial class MainWindow : Window
     Session? session;
     CancellationTokenSource? cancel;
     Task? work;
-    int page;
+    int page=3;
+    VpnSession? vpn;
+    bool VpnRunning => Running && vpn!=null;
     bool exiting, closing, busy, names, previousRecording;
     StackPanel? editor;
     bool Running => work is { IsCompleted:false };
     string T(string en, string ru) => prefs.Russian ? ru : en;
-    string[] Pages => [T("Connection","Подключение"),T("DNS servers","Серверы DNS"),T("Diagnostics","Диагностика")];
+    string[] Pages => [T("DNS mode","Режим DNS"),T("DNS servers","Серверы DNS"),T("Diagnostics","Диагностика"),"VPN"];
     TextBlock status = null!, help = null!, server = null!, queries = null!, switches = null!, net = null!,
         site1 = null!, site2 = null!, site3 = null!, stats = null!, logPreview = null!, recording = null!;
     Border power = null!;
@@ -174,15 +176,15 @@ internal sealed partial class MainWindow : Window
         var foot = new StackPanel { Margin = new Thickness(17,0,17,22) };
         DockPanel.SetDock(foot,Dock.Bottom); Add(side,foot);
         Add(foot, Btn(T("Restore DNS","Вернуть DNS"),Restore,Soft,Lavender));
-        Add(Stack(foot,18),Label("UniDNS PC   ·   0.1.0 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
+        Add(Stack(foot,18),Label("UniDNS PC   ·   0.2.0 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
         var nav = Add(side,new StackPanel { Margin = new Thickness(14,24,14,0) });
         var brand = Stack(nav,0,true);
         var image = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle,Int32Rect.Empty,
             System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
         Add(brand,new Image { Source = image, Width = 42, Height = 42, Margin = new Thickness(6,0,10,0) });
         Add(brand,Label("UniDNS",25,Text,true));
-        string[] glyphs = ["\uE968","\uE774","\uE9D9"];
-        for (int i=0;i<3;i++)
+        string[] glyphs = ["\uE968","\uE774","\uE9D9","\uE72E"];
+        foreach (int i in new[]{3,0,1,2})
         {
             int target=i;
             var button = Btn("",() => { if (!busy) { page=target; Render(); } },i==page ? Soft : Brushes.Transparent);
@@ -191,7 +193,7 @@ internal sealed partial class MainWindow : Window
             Add(contents,Label(Pages[i],15,i==page?Mint:Muted,true)).Margin = new Thickness(12,0,0,0);
             button.Content = contents;
             button.Height = 48;
-            Add(Stack(nav,i==0?38:6),button);
+            Add(Stack(nav,i==3?38:6),button);
         }
         var body = Add(root,new DockPanel { Margin = new Thickness(27,22,22,16) });
         var langs = new StackPanel { Orientation = Orientation.Horizontal };
@@ -209,7 +211,8 @@ internal sealed partial class MainWindow : Window
         Add(header,Label(Pages[page],26,Text,true));
         var main = new StackPanel { Margin = new Thickness(0,0,12,10) };
         Add(body,new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = main });
-        if (page == 0) Overview(main);
+        if (page == 3) VpnPage(main);
+        else if (page == 0) Overview(main);
         else if (page == 1) Servers(main);
         else Diagnostics(main);
         Content = root;
@@ -266,6 +269,7 @@ internal sealed partial class MainWindow : Window
 
     void Refresh()
     {
+        if (page==3) { RefreshVpn(); return; }
         var phase = session?.State ?? Phase.Off;
         var s = session?.Stats;
         if (page == 2)
@@ -284,7 +288,7 @@ internal sealed partial class MainWindow : Window
         toggle.Background = Running ? Soft : Mint;
         toggle.Foreground = Running ? Text : Ink;
         toggle.IsEnabled = !busy && phase != Phase.Stopping;
-        check.IsEnabled = !busy;
+        check.IsEnabled = !busy && !VpnRunning;
         int wait = (int)Math.Max(0,((session?.Next ?? 0)-Environment.TickCount64+999)/1000);
         status.Text = phase switch
         {
@@ -310,6 +314,11 @@ internal sealed partial class MainWindow : Window
             _ => T("Only DNS queries go through UniDNS. Other traffic stays on your connection.",
                 "UniDNS обрабатывает только DNS-запросы. Остальной трафик идёт через твою сеть.")
         };
+        if (VpnRunning)
+        {
+            status.Text=T("VPN mode is running","Работает режим VPN");
+            help.Text=T("Disconnect VPN before using DNS mode.","Перед включением DNS отключи VPN.");
+        }
         server.Text = active ? s?.Public ?? "—" : "Windows";
         queries.Text = (s?.Requests ?? 0).ToString("N0");
         switches.Text = (s?.Switches ?? 0).ToString();

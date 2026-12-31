@@ -1,16 +1,35 @@
 # UniDNS PC
 
-**0.1.0-alpha · Windows 11 x64 · English and Russian**
+**0.2.0-alpha · Windows 11 x64 · English and Russian**
 
-UniDNS PC runs a local DNS proxy for Windows. It monitors the primary Wi-Fi or Ethernet connection, retries failed resolvers and restores the adapter's previous DNS settings during a confirmed outage. It does not create a VPN tunnel, change your public IP or route all traffic through another country. A Smart DNS provider can return a proxy address for selected destinations.
+UniDNS PC lets you choose between a full-device WireGuard VPN and the previous DNS proxy. VPN is the first tab. Both modes are off on startup and run separately. A remote VPN endpoint provides the exit IP. You can use a free provider account without renting a server.
 
-## Run
+## Get started with VPN
 
-1. Download the ZIP from [Windows builds](https://github.com/alekkseir/UniDNS-PC/actions/workflows/windows.yml) or use the supplied portable build. Extract the files to a folder you control and open **UniDNS-PC.exe**. The x64 build includes its .NET runtime. This is an unsigned alpha build. Review the source and verify the download before approving elevation.
-2. Open **DNS servers** to choose Cloudflare or Google independently for Wi-Fi and Ethernet. The other public provider serves as backup. Smart DNS is optional and starts empty.
-3. Choose **Connection → Connect**. The window runs as your user. Windows requests administrator approval for a separate helper that applies and restores DNS. Use an account that can approve elevation under the same Windows identity.
-4. Wait for **DNS is active**. The taskbar notification area contains the UniDNS icon. Minimizing or closing the window while connected leaves DNS active. Double-click the icon to reopen. **Disconnect** restores DNS. **Exit** in the tray restores DNS and quits.
-5. Switch **EN / RU** at any time. Disconnect before editing the server list. Changes are saved automatically in `%LOCALAPPDATA%\UniDNS-PC\preferences.json`. The app does not import server settings from the Android app.
+1. Download **UniDNS-PC-win-x64** from a successful [Windows build](https://github.com/alekkseir/UniDNS-PC/actions/workflows/windows.yml). Exit the older version in the tray before replacing it. Extract the archive and run **UniDNS-PC.exe**. The build includes .NET and is unsigned. Review it before granting administrator access.
+2. Install and open [WireGuard for Windows](https://www.wireguard.com/install/) in its default location. Leave the manager running. Disconnect other tunnels. Use a Windows account that can approve elevation under the same identity.
+3. For a no-subscription option, sign in with a free [Proton VPN](https://protonvpn.com/free-vpn) account. Under **Downloads → WireGuard configuration**, choose Windows and an available free server, create the profile and download the file. See the [provider guide](https://protonvpn.com/support/wireguard-configurations). You can use a compatible profile from a different trusted provider.
+4. In UniDNS choose **VPN → Import .conf** and approve the import. Keep the original file private. It contains a private key. Never send it in chat, attach it to bug reports or commit it to Git.
+5. Choose **Connect VPN**. Confirm the selected profile and Windows prompt. Wait for a recent WireGuard handshake and an exit IPv4 address. Try a website in your regular browser. The buttons for ChatGPT, Claude and Gemini open the public websites. A status code alone cannot establish signed-in access.
+6. **Disconnect** or **Exit** in the tray stops the tunnel. Closing a connected window minimizes it to the tray. Double-click the icon to reopen. Change EN/RU at any time.
+
+## VPN behavior and recovery
+
+- This mode affects the whole PC. It uses the official [WireGuard service](https://github.com/WireGuard/wireguard-windows/blob/master/docs/enterprise.md). The provider handles routed traffic and DNS. Use trusted providers and HTTPS. Free servers can be congested, unavailable on a given network or rejected by individual sites. WireGuard needs UDP connectivity. Server choice depends on the provider. No particular country, speed, website or account access is guaranteed.
+- Import accepts a single peer, an IPv4 interface address with prefix, numeric DNS, an endpoint and a full IPv4 default route, optionally with the IPv6 default route. Scripts, custom routing hooks and split routes are rejected. Up to eight profile references can be saved. Disconnect and select a different profile to change endpoints.
+- The guard stages a normalized configuration in the manager's protected directory for encryption by WireGuard. The original download remains under your control. UniDNS saves profile IDs and display names in preferences. **Forget** removes the reference. To delete the underlying profile, remove its matching UniDNS ID in WireGuard. If import is interrupted, check WireGuard for leftover profiles.
+- During connection the app periodically requests Cloudflare’s https://1.1.1.1/cdn-cgi/trace through a socket bound to the tunnel IPv4 address to display the exit IP, approximate country and HTTPS time. This diagnostic is independent of the WireGuard handshake. No exit address or key is written to UniDNS diagnostic logs. **Check sites** sends separate HTTPS HEAD requests through the tunnel without cookies or credentials.
+- WireGuard can [block other traffic while the full tunnel is up](https://github.com/WireGuard/wireguard-windows/blob/master/docs/netquirk.md). The client waits for reconnection after a missed handshake. It does not silently select a different VPN or DNS provider. If you need ordinary internet back, disconnect. Direct traffic may resume whenever the tunnel stops, including after an error. This app has no permanent kill switch.
+- A separate helper watches the app and removes its own tunnel service on normal shutdown or lost contact. It sets manual startup after installation. After an interrupted start or unexpected shutdown, use **Recover VPN** on the VPN tab. If that fails, deactivate the corresponding UniDNS tunnel in WireGuard. Never use **Restore DNS** as a VPN disconnect button.
+
+## Optional DNS mode
+
+This mode runs a local DNS proxy without changing your public IP. It monitors the primary Wi-Fi or Ethernet connection, retries failed resolvers and restores the adapter's previous DNS settings during a confirmed outage. A Smart DNS provider can return a proxy address for selected destinations.
+
+1. Open **DNS servers** to choose Cloudflare or Google independently for Wi-Fi and Ethernet. The other public provider serves as backup. Smart DNS is optional and starts empty.
+2. Choose **DNS mode → Connect**. The window runs as your user. Windows requests administrator approval for a separate helper that applies and restores DNS. Use an account that can approve elevation under the same Windows identity.
+3. Wait for **DNS is active**. The taskbar notification area contains the UniDNS icon. Minimizing or closing the window while connected leaves DNS active. Double-click the icon to reopen. **Disconnect** restores DNS. **Exit** in the tray restores DNS and quits.
+4. Switch **EN / RU** at any time. Disconnect before editing the server list. Changes are saved automatically in `%LOCALAPPDATA%\UniDNS-PC\preferences.json`. The app does not import server settings from the Android app.
 
 ## Smart DNS
 
@@ -28,7 +47,7 @@ Smart DNS includes the listed domains and their subdomains. ChatGPT uses `chatgp
 
 A pinned provider skips the other Smart DNS servers for Gemini. If it fails, UniDNS tries public DNS. **Extended mode** requires a pin and explicit confirmation. It shares unrelated DNS lookups with that host too. Removing the pin clears extended mode. The **Check sites** button makes independent HTTPS HEAD requests to the three public sites through the configured rules without credentials, redirects or response bodies. A DNS response, HTTP status or redirect cannot tell you whether a chat or signed-in account will work. HTTP errors do not trigger DNS failover.
 
-## Recovery and privacy
+## DNS recovery and privacy
 
 - The app exclusively binds UDP and TCP port 53 on IPv4 loopback and, when available, IPv6 loopback. A port conflict stops startup before adapter changes. Windows can still use other interfaces, browser DNS over HTTPS, VPN settings or enterprise rules. Use this alpha on personal networks. It has no split DNS for private corporate names, routers or printers.
 - UniDNS follows the Windows IPv4 route to 1.1.1.1 and requires an Ethernet or Wi-Fi adapter with a gateway. Only that adapter's DNS is changed to `127.0.0.1` and, when applicable, `::1`. The public upstream HTTPS connections use built-in IPv4 addresses. Smart DNS hostnames are resolved over public HTTPS to avoid recursive lookups. IPv6-only networks are outside this release.
@@ -47,6 +66,6 @@ dotnet run --project Tests -c Release
 dotnet publish Desktop -c Release -o artifacts
 ```
 
-The tests use fake resolvers, a simulated adapter store and real local UDP/TCP sockets on an ephemeral port. The Windows workflow runs the published executable with `--ui-test` to open all three screens in both languages without changing Windows DNS.
+The tests validate VPN profile parsing, routes and handshake age. A separate Windows job imports a synthetic profile with the official manager on a disposable runner without activating a tunnel. DNS tests use fake resolvers, a simulated adapter store and real local UDP/TCP sockets on an ephemeral port. The Windows workflow runs the published executable with `--ui-test` to open all four screens in both languages without changing Windows DNS.
 
 For a real-device test, note the original DNS configuration, connect, check an ordinary site and the three AI services, disconnect and verify restoration. Repeat after a Wi-Fi/Ethernet handover and after sleep. Do not rely on an alpha build as your only recovery method.

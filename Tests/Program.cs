@@ -181,8 +181,41 @@ static class Tests
         Check(reopen.Healthy,"listeners released on stop");
     }
 
+    static void VpnTests()
+    {
+        string key=Convert.ToBase64String(Enumerable.Range(1,32).Select(x=>(byte)x).ToArray());
+        var profile=$"""
+            [Interface]
+            # Temporary test data
+            PrivateKey = {key}
+            Address = 10.2.0.2/32
+            DNS = 10.2.0.1
+            [Peer]
+            PublicKey = {key}
+            AllowedIPs = 0.0.0.0/0, ::/0
+            Endpoint = 192.0.2.1:51820
+            """;
+        var canonical=VpnConfig.Validate(profile);
+        Check(!canonical.Contains('#') && VpnConfig.Validate(canonical)==canonical,"normalized full tunnel");
+        Check(VpnConfig.Validate(profile.Replace("192.0.2.1","vpn.example.org")).Contains("vpn.example.org"),"hostname endpoint");
+        Check(VpnConfig.Validate(profile.Replace("192.0.2.1","[2001:db8::1]")).Contains("[2001:db8::1]"),"IPv6 endpoint");
+        foreach (var extra in new[]{"[Peer]","[Interface]","PostUp = something","PreDown = test","Table = off","Endpoint = a.example:1","PublicKey = "+key,"\0"})
+            Check(Throws(()=>VpnConfig.Validate(profile+"\n"+extra)),"unexpected or duplicate directive");
+        foreach (var (a,b) in new[]{("0.0.0.0/0","10.0.0.0/8"),("51820","70000"),("51820","1/path"),
+            ("10.2.0.1","127.0.0.1"),("DNS = 10.2.0.1",""),(key,"invalid"),("10.2.0.2/32","10.2.0.2/33")})
+            Check(Throws(()=>VpnConfig.Validate(profile.Replace(a,b))),"invalid profile field");
+        Check(VpnProfile.ValidId("UniDNS-1a2b3c4d5e6f") && !VpnProfile.ValidId("../..") &&
+            !VpnProfile.ValidId("UniDNS-1a2b3c4d5e6f\n"),"restrict service identifier");
+        Check(VpnConfig.Fresh("key\t950\n",1000) && !VpnConfig.Fresh("key\t0",1000) &&
+            !VpnConfig.Fresh("key\t800",1000) && !VpnConfig.Fresh("key 900\nkey 950",1000),"recent single peer handshake");
+        Check(VpnConfig.FullRoute("key\t0.0.0.0/0 ::/0\n") && !VpnConfig.FullRoute("key 10.0.0.0/24") &&
+            !VpnConfig.FullRoute("key 0.0.0.0/0\nother ::/0"),"verify actual route set");
+        Check(new Preferences{Profiles=[new("invalid","bad")]}.Copy().Profiles.Count==0,"ignore invalid saved identifier");
+    }
+
     static async Task Main()
     {
+        VpnTests();
         Lease();
         await Routing();
         await SocketTests();

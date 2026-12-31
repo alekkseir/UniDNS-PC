@@ -10,6 +10,7 @@ public enum Route { Public, AI, Gemini, Other }
 public sealed record Preferences
 {
     public bool Russian { get; set; }
+    public List<VpnProfile> Profiles { get; set; } = [];
     public string Wifi { get; set; } = "Cloudflare";
     public string Ethernet { get; set; } = "Cloudflare";
     public List<string> Hosts { get; set; } = [];
@@ -39,7 +40,7 @@ public sealed record Preferences
     public Preferences Copy()
     {
         var hosts = Hosts.Select(Normalize).Distinct().Take(8).ToList();
-        return this with { Hosts = hosts, Pin = hosts.Contains(Pin) ? Pin : "", Extended = Extended && hosts.Contains(Pin),
+        return this with { Profiles = Profiles.Where(p=>VpnProfile.ValidId(p.Id)).DistinctBy(p=>p.Id).Take(8).Select(p=>p with { Label=VpnProfile.Caption(p.Label) }).ToList(), Hosts = hosts, Pin = hosts.Contains(Pin) ? Pin : "", Extended = Extended && hosts.Contains(Pin),
             Wifi = Wifi == "Google" ? Wifi : "Cloudflare", Ethernet = Ethernet == "Google" ? Ethernet : "Cloudflare" };
     }
 
@@ -72,7 +73,7 @@ public sealed class Journal
             lines.Clear();
             domains = names;
             until = Environment.TickCount64 + 600000;
-            Log($"START UniDNS-PC=0.1.0-alpha domains={names}");
+            Log($"START UniDNS-PC=0.2.0-alpha domains={names}");
         }
     }
     public void Stop() { lock (lines) { Log("STOP"); until = 0; } }

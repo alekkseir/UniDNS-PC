@@ -27,11 +27,13 @@ internal sealed partial class MainWindow
         if (closing) return;
         if (Running) { await Stop(); return; }
         if (busy) return;
+        if (WireGuardHost.Pending!=null) { Info(T("Recover VPN before starting DNS.","Сначала отключи оставшийся VPN на вкладке VPN.")); return; }
         if (!Confirm(T("UniDNS will request administrator approval to set DNS on the main Wi-Fi or Ethernet adapter. Disconnect or Exit restores the previous settings. Closing the window keeps UniDNS in the tray. During an outage Windows may use unencrypted DNS.",
             "UniDNS запросит права администратора для смены DNS основного адаптера Wi-Fi или Ethernet. Отключение или выход вернёт прежние настройки. Закрытие окна свернёт приложение в трей. При сбое Windows может использовать незашифрованный DNS."))) return;
         cancel?.Dispose();
         cancel = new();
         var token = cancel.Token;
+        vpn=null;
         session = new(journal);
         var current = session;
         Array.Fill(siteValues,"—");
@@ -47,7 +49,7 @@ internal sealed partial class MainWindow
 
     async void Restore()
     {
-        if (busy) return;
+        if (busy || VpnRunning) { Info(T("Disconnect first.","Сначала отключись.")); return; }
         if (!Confirm(T("Stop UniDNS and recover saved adapter DNS settings? Administrator approval is required.",
             "Остановить UniDNS и вернуть сохранённые настройки DNS? Нужны права администратора."))) return;
         busy = true;
@@ -232,6 +234,7 @@ internal sealed partial class MainWindow
             T($"DNS replies   {s.Requests-s.Errors}/{s.Requests}     Errors   {s.Errors}     Average   {s.Ms} ms\nCache hits   {s.Hits}     Merged   {s.Merged}     Switches   {s.Switches}",
               $"Ответы DNS   {s.Requests-s.Errors}/{s.Requests}     Ошибки   {s.Errors}     В среднем   {s.Ms} мс\nИз кеша   {s.Hits}     Объединено   {s.Merged}     Смены   {s.Switches}") +
             "\n\n"+string.Join("\n",s.Ratings);
+        if (VpnRunning) stats.Text=VpnStatus(vpn!.State)+"  ·  WireGuard";
         recording.Text=journal.Recording ? T("● Recording","● Идёт запись") : T("Recording is off","Запись выключена");
         if (s!=null && Running && session!.Started > 0)
         {
@@ -256,7 +259,9 @@ internal sealed partial class MainWindow
         foreach (bool ru in new[]{false,true})
         {
             prefs=new Preferences { Russian=ru,Hosts=["dns.example.org","backup.example.org"],Pin="backup.example.org",Extended=true };
-            for (page=0;page<3;page++) { Render(); UpdateLayout(); }
+            for (page=0;page<4;page++) { Render(); UpdateLayout(); }
+            prefs.Profiles.Add(new("UniDNS-123456abcdef","Free NL"));
+            page=3; Render(); UpdateLayout();
         }
         prefs=original;
         ExitApp();
