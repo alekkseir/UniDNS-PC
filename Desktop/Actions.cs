@@ -225,7 +225,7 @@ internal sealed partial class MainWindow
         {
             prefs=new Preferences { Russian=ru };
             for (page=0;page<3;page++) { Render(); UpdateLayout(); }
-            preview=prefs.Hosts.Select(h=>new ProviderScore(h,Preferences.Sites.Select(site=>new SiteSample(h,site,200,150,355,null)).ToArray())).ToArray();
+            preview=prefs.Hosts.Select(h=>new ProviderScore(h,Preferences.Sites.Select(site=>new SiteSample(h,site,200,150,355,site=="claude.ai"?"region":null)).ToArray())).ToArray();
             page=0; Render(); UpdateLayout();
             preview=[];
             prefs.Hosts.Clear();

@@ -1,6 +1,6 @@
 # UniDNS PC
 
-**0.3.1-alpha · Windows 11 x64 · English and Russian**
+**0.3.2-alpha · Windows 11 x64 · English and Russian**
 
 UniDNS PC sends Windows DNS requests on the primary Wi-Fi or Ethernet adapter to a single queue of Smart DNS providers over TLS. The portable download contains one executable. You do not need a VPN client, a subscription, a configuration file or a separate .NET installation.
 
@@ -16,11 +16,14 @@ UniDNS PC sends Windows DNS requests on the primary Wi-Fi or Ethernet adapter to
 
 **Automatically choose DNS by site response** is on by default. To avoid periodic site checks, turn it off on the Connection screen before connecting. The DNS health checks still run. Provider choice applies to the current session. Your saved provider order stays intact.
 
-- At connection or when you press **Check sites**, the app requests public IPv4 records for the three sites from each configured provider and sends HTTPS HEAD requests to their public addresses. There are no cookies, credentials, response bodies or redirects. Each site has a four-second budget including DNS. Up to four providers are tested at once.
-- The table shows HTTP status and total time. Hover over a cell for separate DNS and HTTPS times. Successful responses and redirects (200–399) count toward coverage. A fast 403 does not count as a success. The app prioritizes coverage, then how many responses take under 2.5 seconds, then total time. For a speed-only tie breaker, switching requires both 500 ms and 20% aggregate improvement. If no server has a usable response, the app keeps the current DNS.
-- Automatic checks repeat on the active server every two minutes. Zero usable responses trigger a comparison immediately. Partial slowdowns or lost coverage need two rounds. Backups without any usable site responses in the last comparison are tried last during DNS failover.
+- On connection with automatic checks enabled, or when you press **Check sites**, UniDNS requests IPv4 records for the three sites from each configured provider. It sends an HTTPS GET to a public address returned by that provider. Each site has four seconds including DNS. Up to four providers are tested at once.
+- The check reads up to 128 KiB of decompressed HTML per page in memory. It uses no cookies or credentials, follows no redirects and runs no scripts. Neither page contents nor redirect targets are saved. Diagnostics include the HTTP code, timing and a short result such as `region`, `redirect`, `blocked` or `empty`.
+- A candidate page must return HTTP 200 with some HTML text and no recognized restriction, challenge or error message. The check looks for common English and Russian messages. Redirects (including login redirects), empty 204 replies and fast denials give no credit. Hover over a cell for the HTTP code and separate DNS and HTTPS times.
+- UniDNS ranks providers by candidate page count, then by the number under 2.5 seconds, then by the total time for candidate pages only. A speed-only switch requires both 500 ms and 20% aggregate improvement. If no provider has a candidate, the current DNS stays active.
+- Automatic checks repeat on the active server every two minutes. Zero candidate pages trigger a full comparison immediately. A partial failure or slowdown triggers one after two consecutive rounds. The other rows show their last full comparison. Backups without any candidate pages are tried last during DNS failover.
+- **Manual choice**. While connected, click a highlighted provider name in the results table to use it for the whole adapter. Providers need at least one HTTP reply to be selectable. Automatic site checks pause until **Check sites**, a new session or a DNS failover. DNS health checks and recovery keep running. This does not reorder the saved queue.
 - On a switch, UniDNS clears its answer cache and asks Windows to flush its resolver cache. Already open connections and browser caches may still use the old route. Reopen the site if necessary.
-- Checks measure the response to a short request. They cannot verify account access, throughput, streaming quality or whether a model will answer. Some sites reject HEAD requests even when their web app works.
+- Checks measure the response to a short request. They cannot verify account access, throughput, streaming quality or whether a model will answer. A restriction rendered by JavaScript, shown after sign-in or outside the sampled text can go undetected. A login redirect or a challenge may also work in your browser despite a failed probe.
 
 ### Upgrading
 
@@ -36,7 +39,7 @@ The first run reads the old language and DNS list. A saved GeoHide entry moves t
 The initial order is `dns.geohide.ru`, `dns.malw.link`, `dns.dns-ai.ru`, then `d.webshiftvpn.ru`. These are third-party services. Availability and the sites they support vary by network and location.
 
 - UniDNS checks for a usable DNS response to `example.com` before pointing the adapter at the local listener. If the first choice fails, the remaining health checks run in parallel. The first available backup in the effective order wins.
-- Every domain uses the same active server. Failed exchanges trigger retries in queue order with per-server cooldowns. The queue wraps around. A failed device request can use a backup for that query. Switching the entire adapter requires an independent health check or better site results. An isolated error on an HTTPS record (DNS type 65) does not trigger a global switch. A valid negative DNS answer, HTTP 403 or app-level error does not by itself mark a DNS provider as offline.
+- Every domain uses the same active server. Failed exchanges trigger retries in queue order with per-server cooldowns. The queue wraps around. A failed device request can use a backup for that query. Switching the entire adapter requires an independent health check, better site results or manual selection. An isolated error on an HTTPS record (DNS type 65) does not trigger a global switch. A valid negative DNS answer, HTTP 403 or app-level error does not by itself mark a DNS provider as offline.
 - After an outage is confirmed, the helper restores your original automatic or static Windows DNS. Ordinary DNS may be unencrypted. UniDNS retries after approximately 5, 10, 20, 30 and then 60 seconds. It requires two successful rounds before resuming.
 - Under **DNS servers**, disconnect to reorder or remove providers. Removal asks for confirmation. **Test & add** validates a DNS-over-TLS hostname and its TLS response on TCP port 853. The queue accepts up to eight hosts. Shortcuts only fill the input field.
 

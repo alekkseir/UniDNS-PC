@@ -22,11 +22,13 @@ public sealed class Transport : ITransport
         ["Google"] = Client("dns.google", [IPAddress.Parse("8.8.8.8"), IPAddress.Parse("8.8.4.4")])
     };
 
-    static HttpClient Client(string host, IPAddress[] ips)
+    static HttpClient Client(string host, IPAddress[] ips, bool web=false)
     {
         var handler = new SocketsHttpHandler
         {
             UseProxy = false, AllowAutoRedirect = false, UseCookies = false,
+            AutomaticDecompression = web ? DecompressionMethods.All : DecompressionMethods.None,
+            MaxResponseDrainSize = web ? 0 : 1024*1024,
             PooledConnectionLifetime = TimeSpan.FromMinutes(3), MaxConnectionsPerServer = 12,
             ConnectCallback = async (ctx, ct) =>
             {
@@ -158,14 +160,16 @@ public sealed class Transport : ITransport
         }
     }
 
-    public static async Task<int> Website(string host, IEnumerable<IPAddress> addresses, CancellationToken ct)
+    public static async Task<WebResult> Website(string host, IEnumerable<IPAddress> addresses, CancellationToken ct)
     {
         var ips = addresses.Where(Wire.Public).ToArray();
         if (ips.Length == 0) throw new InvalidDataException();
-        using var client = Client(host, ips);
-        using var request = new HttpRequestMessage(HttpMethod.Head, "/");
+        using var client = Client(host, ips, web:true);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/");
+        request.Headers.Accept.ParseAdd("text/html, application/xhtml+xml");
+        request.Headers.AcceptLanguage.ParseAdd("ru, en;q=0.8");
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        return (int)response.StatusCode;
+        return await WebResult.Inspect(response,ct);
     }
 
     public void Dispose()

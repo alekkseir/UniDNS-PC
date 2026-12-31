@@ -16,11 +16,16 @@ internal sealed class Session(Journal log)
     int requested;
     volatile Task? reviewing;
     public bool Reviewing => Volatile.Read(ref requested)!=0 || reviewing is { IsCompleted:false };
+    public bool ManualChoice => engine?.ManualChoice==true;
+    public void Choose(string server)
+    {
+        if (state==Phase.Active && !Reviewing) engine?.Choose(server);
+    }
     public void CheckNow() => Interlocked.Exchange(ref requested,1);
 
-    async Task CheckSites(Engine current,bool full,CancellationToken token)
+    async Task CheckSites(Engine current,bool full,bool manual,CancellationToken token)
     {
-        try { await current.Review(full,token); }
+        try { await current.Review(full,token,manual); }
         catch (OperationCanceledException) { }
         catch (Exception ex) { log.Log("QUALITY error="+ex.GetType().Name); }
     }
@@ -111,10 +116,10 @@ internal sealed class Session(Journal log)
                         {
                             bool manual=Interlocked.Exchange(ref requested,0)!=0;
                             bool changed=switches!=reviewedSwitches;
-                            if (manual || prefs.AutoQuality && (changed || Environment.TickCount64>=reviewAt))
+                            if (manual || prefs.AutoQuality && !engine.ManualChoice && (changed || Environment.TickCount64>=reviewAt))
                             {
                                 reviewedSwitches=switches;
-                                reviewing=CheckSites(engine,manual || reviewAt==0,token);
+                                reviewing=CheckSites(engine,manual || reviewAt==0,manual,token);
                                 reviewAt=Environment.TickCount64+120000;
                             }
                         }

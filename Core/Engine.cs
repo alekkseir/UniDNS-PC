@@ -51,7 +51,7 @@ public sealed class Journal
             lines.Clear();
             domains = names;
             until = Environment.TickCount64 + 600000;
-            Log($"START UniDNS-PC=0.3.1-alpha domains={names}");
+            Log($"START UniDNS-PC=0.3.2-alpha domains={names}");
         }
     }
     public void Stop() { lock (lines) { Log("STOP"); until = 0; } }
@@ -141,7 +141,7 @@ public sealed partial class Engine : IDisposable
     public bool NeedsProbe => Interlocked.Exchange(ref urgent, 0) != 0;
 
     public Engine(Preferences config, bool wifi, Journal log, ITransport? transport = null, Func<long>? clock = null,
-        Func<string,IEnumerable<IPAddress>,CancellationToken,Task<int>>? website = null)
+        Func<string,IEnumerable<IPAddress>,CancellationToken,Task<WebResult>>? website = null)
     {
         servers = config.Copy().Hosts.ToArray();
         this.wifi = wifi;
@@ -255,6 +255,7 @@ public sealed partial class Engine : IDisposable
                 journal.Log($"SWITCH from={Label(selected)} to={Label(server)}");
             }
             cache.Clear();
+            manualChoice=false;
             selected=server;
             revision++;
         }

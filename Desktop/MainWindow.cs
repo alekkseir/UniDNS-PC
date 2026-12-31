@@ -177,7 +177,7 @@ internal sealed partial class MainWindow : Window
         var foot = new StackPanel { Margin = new Thickness(17,0,17,22) };
         DockPanel.SetDock(foot,Dock.Bottom); Add(side,foot);
         Add(foot, Btn(T("Restore DNS","Вернуть DNS"),Restore,Soft,Lavender));
-        Add(Stack(foot,18),Label("UniDNS PC   ·   0.3.1 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
+        Add(Stack(foot,18),Label("UniDNS PC   ·   0.3.2 α",13,Muted)).HorizontalAlignment = HorizontalAlignment.Center;
         var nav = Add(side,new StackPanel { Margin = new Thickness(14,24,14,0) });
         var brand = Stack(nav,0,true);
         var image = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle,Int32Rect.Empty,
@@ -282,8 +282,8 @@ internal sealed partial class MainWindow : Window
         summary=Add(Stack(services,14),Label("",14,Lavender,true));
         results=Stack(services,8);
         shown=null;
-        Add(Stack(services,12),Label(T("Check sites compares all providers. While connected it can switch DNS. Times include DNS and HTTPS. HTTP status cannot verify sign-in.",
-            "«Проверить» сравнивает всю очередь и при подключении может сменить DNS. Время включает DNS и HTTPS. HTTP-код не подтверждает доступ к аккаунту."),13,Muted));
+        Add(Stack(services,12),Label(T("Click a highlighted DNS name to use it for all sites. Check sites resumes selection. A 200 response may still hide restrictions. Sign-in is not tested.",
+            "Нажми на выделенное имя DNS, чтобы выбрать его для всех сайтов. «Проверить» возобновит подбор. Даже при 200 возможны ограничения. Вход в аккаунт не проверяется."),13,Muted));
     }
 
     void UpdateQuality(bool active,string current)
@@ -293,16 +293,19 @@ internal sealed partial class MainWindow : Window
         check.IsEnabled=!busy && !pending && prefs.Hosts.Count>0 && (!Running || active);
         check.Content=pending ? T("Checking…","Проверка…") : T("Check sites","Проверить");
         var scores=Running ? session!.Comparison : preview;
-        string message=pending?T("Measuring response times…","Измеряем время ответа…"):
+        int count=scores.FirstOrDefault(x=>x.Server==current)?.Good ?? 0;
+        bool canChoose=active && !pending && !busy;
+        string message=pending?T("Checking pages…","Проверяем страницы…"):
             scores.Length==0?T("Compare DNS for ChatGPT, Claude and Gemini","Сравни DNS для ChatGPT, Claude и Gemini"):
             !active?T("Preview only · Windows DNS is unchanged","Предпросмотр · DNS Windows не менялся"):
-            scores.All(x=>x.Good==0)?T("No provider returned a 2xx or 3xx. DNS unchanged.","Нет ответов 2xx или 3xx. DNS не менялся."):
-            scores[0].Server!=current?T($"Switched to {current}",$"Выбран {current}"):
-            T("No better option found · keeping current DNS","Лучшего варианта нет · оставляем текущий DNS");
+            session?.ManualChoice==true?T($"Manual DNS · {current} · Check sites to resume selection",$"Выбран вручную · {current} · «Проверить» вернёт подбор"):
+            scores.All(x=>x.Good==0)?T("No suitable pages found. Keeping the current DNS.","Подходящих страниц нет. Оставляем текущий DNS."):
+            T($"{current} · Pages without detected errors: {count}/3",$"{current} · Страниц без обнаруженных ошибок: {count} из 3");
         summary.Text=message;
-        if (shown==scores && shownActive==current) return;
+        if (shown==scores && shownActive==current && shownChoice==canChoose) return;
         shown=scores;
         shownActive=current;
+        shownChoice=canChoose;
         results.Children.Clear();
         if (scores.Length==0) return;
         var grid=Add(results,new Grid());
@@ -323,16 +326,27 @@ internal sealed partial class MainWindow : Window
             grid.RowDefinitions.Add(new RowDefinition());
             row++;
             bool selected=active && score.Server==current;
-            Cell(row,0,(selected?"● ":"")+score.Server,selected?Mint:Text);
+            if (canChoose && !selected && score.Sites.Any(s=>s.Code>0))
+            {
+                var choose=Btn(score.Server,()=>{ session?.Choose(score.Server); Refresh(); },Brushes.Transparent,Lavender,13);
+                choose.Content=Label(score.Server,13,Lavender,true);
+                choose.HorizontalAlignment=HorizontalAlignment.Left;
+                choose.ToolTip=T("Use for all sites until the next check or DNS failure","Для всех сайтов до ручной проверки или сбоя DNS");
+                Grid.SetRow(choose,row);
+                Add(grid,choose);
+            }
+            else Cell(row,0,(selected?"● ":"")+score.Server,selected?Mint:Text);
             for (int i=0;i<score.Sites.Length;i++)
             {
                 var item=score.Sites[i];
                 string unit=T("ms","мс");
-                string value=item.Code==0?item.Summary(prefs.Russian):$"{item.Code} · {item.Total} {unit}";
-                Cell(row,i+1,value,item.Good && !item.Slow?Mint:Warn,$"DNS {item.DnsMs} {unit} · HTTPS {item.WebMs} {unit}");
+                string value=item.Good?$"{item.Code} · {item.Total} {unit}":item.Summary(prefs.Russian);
+                string status=item.Code==0?"":$"HTTP {item.Code} · ";
+                Cell(row,i+1,value,item.Good && !item.Slow?Lavender:Warn,$"{status}DNS {item.DnsMs} {unit} · HTTPS {item.WebMs} {unit}");
             }
         }
     }
+    bool shownChoice;
     string shownActive="";
 
     void Refresh()

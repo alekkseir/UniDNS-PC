@@ -168,6 +168,59 @@ static class Tests
         Check(!await empty.Probe(default),"empty queue cannot activate");
     }
 
+    sealed class SampleStream(int size) : MemoryStream(new byte[size])
+    {
+        public long Consumed;
+        protected override void Dispose(bool disposing)
+        {
+            if (CanRead) Consumed=Position;
+            base.Dispose(disposing);
+        }
+    }
+
+    static async Task PageTests()
+    {
+        static async Task<WebResult> Inspect(string html, int code=200, string? location=null)
+        {
+            using var response=new HttpResponseMessage((HttpStatusCode)code)
+            {
+                Content=new StringContent(html,System.Text.Encoding.UTF8,"text/html")
+            };
+            if (location!=null) response.Headers.Location=new Uri(location,UriKind.RelativeOrAbsolute);
+            return await WebResult.Inspect(response,default);
+        }
+        Check((await Inspect("<p>Gemini пока не поддерживается <b>в вашей</b>&nbsp;стране.</p>")).Reason=="region",
+            "Russian regional message inside HTTP 200");
+        Check((await Inspect("Gemini isn&#39;t currently supported in your country")).Reason=="region",
+            "English regional message with encoded apostrophe");
+        Check((await Inspect("<p>Claude is only available in certain regions</p>")).Reason=="region",
+            "regional availability page");
+        Check((await Inspect("Unable to load site")).Reason=="blocked" &&
+            (await Inspect("<title>Just a moment…</title>")).Reason=="blocked","error page and challenge rejected");
+        Check((await Inspect("<script>Access denied</script><!-- App unavailable --><title>Welcome</title>")).Reason==null,
+            "ignore hidden messages in scripts and comments");
+        Check((await Inspect("",302,"/unavailable")).Reason=="region" &&
+            (await Inspect("",302,"/login?next=/unavailable")).Reason=="redirect","classify redirects without following");
+        Check((await Inspect("",204)).Reason=="empty" && (await Inspect("")).Reason=="empty" &&
+            (await Inspect("<script>load()</script>")).Reason=="unknown","empty replies and script-only shells");
+        using var stream=new SampleStream(WebResult.Limit+50);
+        using var response=new HttpResponseMessage(HttpStatusCode.OK) { Content=new StreamContent(stream) };
+        response.Content.Headers.ContentType=new("text/html");
+        await WebResult.Inspect(response,default);
+        Check(stream.Consumed==WebResult.Limit && !stream.CanRead,"sample bounded and stream disposed");
+
+        static ProviderScore Row(string server,params (int code,int ms)[] samples) =>
+            new(server,samples.Select((s,i)=>new SiteSample(server,Preferences.Sites[i],s.code,0,s.ms,null)).ToArray());
+        var quick=Row("one.example",(403,78),(302,78),(200,375));
+        var pages=Row("two.example",(200,547),(403,234),(200,469));
+        Check(quick.Good==1 && pages.Good==2 && ProviderScore.Best(quick,[pages])==pages &&
+            ProviderScore.Best(pages,[quick])==pages,"redirect and quick denial cannot beat two pages");
+        Check(quick.Cost==375 && Row("other.example",(204,20),(403,70),(302,35)).Good==0,
+            "exclude failed and empty replies from timing");
+        var blocked=new ProviderScore("other.example",[new("other.example","claude.ai",200,10,5,"region")]);
+        Check(blocked.Good==0 && ProviderScore.Best(quick,[blocked])==quick,"regional HTTP 200 cannot win");
+    }
+
     static async Task QualityTests()
     {
         var config=new Preferences { Hosts=["one.example","two.example","three.example"] };
@@ -175,13 +228,13 @@ static class Tests
         journal.Start(false);
         var stub=new Stub { SeparateAddresses=true };
         int mode=0;
-        Task<int> Website(string host,IEnumerable<IPAddress> ips,CancellationToken ct)
+        Task<WebResult> Website(string host,IEnumerable<IPAddress> ips,CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
             byte resolver=ips.Single().GetAddressBytes()[3];
             if (mode==3 || (mode==0 && resolver==1) || (mode==2 && resolver==2 && host=="chatgpt.com"))
                 throw new TaskCanceledException();
-            return Task.FromResult(mode==1 || host=="claude.ai" && resolver!=3 ? 403 : 200);
+            return Task.FromResult(new WebResult(mode==1 || host=="claude.ai" && resolver!=3 ? 403 : 200));
         }
         using var e=new Engine(config,false,journal,stub,website:Website);
         Check(await e.Probe(default),"initial provider responds to DNS");
@@ -215,6 +268,17 @@ static class Tests
         await auto.Probe(default);
         await auto.Review(false,default);
         Check(auto.Snapshot().Smart=="three.example","all sites time out, automatic comparison is immediate");
+        Check(!auto.Choose("other.example") && !auto.Choose("one.example"),"reject unknown or unresponsive manual target");
+        Check(auto.Choose("two.example") && auto.ManualChoice,"manually choose another responding resolver");
+        await auto.Review(true,default);
+        Check(auto.Snapshot().Smart=="two.example","automatic comparison respects manual choice");
+        await auto.Review(true,default,userRequested:true);
+        Check(auto.Snapshot().Smart=="three.example" && !auto.ManualChoice,"explicit check resumes selection");
+        Check(auto.Choose("two.example"),"choose a second time");
+        stub.Bad.Add("two.example");
+        Check(await auto.Probe(default) && auto.Snapshot().Smart=="three.example" && !auto.ManualChoice,
+            "real DNS failure still replaces manually chosen server");
+        stub.Bad.Clear();
         using var partial=new Engine(new(){ Hosts=["two.example","three.example"] },false,journal,stub,website:Website);
         mode=2;
         await partial.Probe(default);
@@ -279,6 +343,7 @@ static class Tests
         if (args is ["--providers"]) { await Providers(); return; }
         Lease();
         await Routing();
+        await PageTests();
         await QualityTests();
         await SocketTests();
         var r=new Recovery();
