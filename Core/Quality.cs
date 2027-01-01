@@ -29,7 +29,15 @@ public record SiteSample(string Server, string Host, int Code, long DnsMs, long 
 public sealed record ReviewSchedule(long Active=0,long All=0)
 {
     public long Next => Math.Min(Active,All);
-    public ReviewSchedule After(long start,bool full) => new(start+120000,full ? start+300000 : All);
+    public static (int Active,int All) Minutes(int speed) => speed switch
+    {
+        0 => (1,3), 2 => (5,15), _ => (2,5)
+    };
+    public ReviewSchedule After(long start,bool full,int speed=1)
+    {
+        var minutes=Minutes(speed);
+        return new(start+minutes.Active*60000,full ? start+minutes.All*60000 : All);
+    }
 }
 
 public record ProviderScore(string Server, SiteSample[] Sites, bool Pinned=false)
@@ -42,6 +50,16 @@ public record ProviderScore(string Server, SiteSample[] Sites, bool Pinned=false
     // Fast denials must not improve the speed tie-breaker. Missing pages
     // trigger a new comparison, never a Windows adapter rollback.
     public bool Degraded => Ranked.Any(s=>!s.Good || s.Slow);
+    public static ProviderScore? Alternative(ProviderScore[] scores,SiteSample current,string pin,
+        DateTimeOffset now,int speed)
+    {
+        if (pin!="" && current.Host=="gemini.google.com") return null;
+        var oldest=now.AddMinutes(-ReviewSchedule.Minutes(speed).All);
+        return scores.Where(x=>x.Server!=current.Server && x.Updated>=oldest && x.Updated<=now)
+            .Where(x=>x.Sites.Any(s=>s.Host==current.Host && s.Good && (!current.Good || s.Total<current.Total)))
+            .OrderByDescending(x=>x.Good).ThenBy(x=>x.Sites.First(s=>s.Host==current.Host).Total).FirstOrDefault();
+    }
+
     public static ProviderScore Best(ProviderScore current, IEnumerable<ProviderScore> candidates)
     {
         var top=candidates.Prepend(current).OrderByDescending(x=>x.Good)
@@ -70,7 +88,7 @@ public sealed partial class Engine
         {
             if (selected==null || selected==server || !servers.Contains(server) ||
                 !comparison.Any(x=>x.Server==server && x.Sites.Any(s=>s.Code>0))) return false;
-            Publish(revision,server);
+            Publish(revision,server,SwitchReason.Manual);
             manualChoice=true;
             slowRounds=0;
             journal.Log($"QUALITY manual={Label(server)}");
@@ -188,7 +206,7 @@ public sealed partial class Engine
                 comparison=scores.ToArray();
                 if (winner.Server==selected || winner.Good==0) return;
                 journal.Log($"QUALITY selected={Label(winner.Server)} good={winner.Good} fast={winner.Fast}");
-                Publish(observed,winner.Server);
+                Publish(observed,winner.Server,SwitchReason.Comparison);
             }
         }
         finally { qualityGate.Release(); }

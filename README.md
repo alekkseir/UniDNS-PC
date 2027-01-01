@@ -1,20 +1,27 @@
 # UniDNS PC
 
-**0.3.4-alpha · Windows 11 x64 · English and Russian**
+**0.4.0-alpha · Windows 11 x64 · English and Russian**
 
 UniDNS PC sends Windows DNS requests on the primary Wi-Fi or Ethernet adapter to a configurable queue of Smart DNS providers over TLS by default. The portable download contains one executable. You do not need a VPN client, a subscription, a configuration file or a separate .NET installation.
+
+## Where to find things
+
+- **Home** shows the connection, active DNS and three website checks. Select a result to see the reason, response time, DNS and HTTPS details, and a retry. If a recent result was better for that website, you can switch the shared server. A Gemini pin is respected.
+- **DNS servers** compares results side by side. Select a response to inspect it. A highlighted server name selects that DNS while connected. Edit the queue below the comparison.
+- **Diagnostics** shows session statistics, up to 20 recent DNS changes on the current network, the reason for each change and optional log export.
+- **Settings** includes routing, Gemini preferences, startup and website check intervals. While disconnected, choose active / full comparisons every 1 / 3, 2 / 5 (default) or 5 / 15 minutes.
 
 ## Start
 
 1. Download **UniDNS-PC-win-x64** from a successful [Windows build](https://github.com/alekkseir/UniDNS-PC/actions/workflows/windows.yml), extract **UniDNS-PC.exe** and run it. This alpha build is unsigned. Review the source and verify the download before approving elevation.
 2. Select **EN** or **RU**. Use **Light theme** or **Dark theme** in the sidebar. Both settings persist without reconnecting. Review **DNS servers** and keep only providers you trust. They can see all names sent to them and may return proxy addresses for some sites.
-3. Choose **Connection → Connect**, confirm the queue and approve the Windows prompt. Only the helper that updates adapter DNS needs elevated privileges. Use an account that can approve elevation under the same Windows identity.
-4. Check **Active server** and open the site in your browser. **Check sites** compares ChatGPT, Claude and Gemini across the queue. While connected, this can change the active DNS for the whole adapter. Before connection, it only previews the results.
+3. Choose **Home → Connect**, confirm the queue and approve the Windows prompt. Only the helper that updates adapter DNS needs elevated privileges. Use an account that can approve elevation under the same Windows identity.
+4. Check the server name on **Home** and open the site in your browser. **Refresh** compares ChatGPT, Claude and Gemini across the queue. While connected, this can change the active DNS for the whole adapter. Before connection, it only previews the results.
 5. **Disconnect** restores the original adapter settings. Closing the window while connected hides the app in the system tray. Double-click its icon to reopen or use **Exit** to disconnect and quit.
 
 ## Start with Windows
 
-1. Extract **UniDNS-PC.exe** to a folder where you plan to keep it. Open **Connection** and check **Start with Windows**. This optional setting starts UniDNS in the system tray when the current user signs in. It leaves DNS unchanged. Double-click the tray icon to open the dashboard.
+1. Extract **UniDNS-PC.exe** to a folder where you plan to keep it. Open **Settings** and check **Start with Windows**. This optional setting starts UniDNS in the system tray when the current user signs in. It leaves DNS unchanged. Double-click the tray icon to open the dashboard.
 2. To start a DNS session too, select **Connect on sign-in** and confirm the provider notice. This uses the latest saved DNS settings. Windows may ask for administrator approval at sign-in. Declining leaves the adapter unchanged. Missing settings or a pending recovery prevent automatic connection.
 3. Clear **Start with Windows** to remove both startup options. This does not disconnect an active session. Use **Exit** in the tray to quit. Before moving or deleting the portable EXE, turn off startup. If you already moved it, open the new copy and enable startup again to update the path.
 
@@ -23,21 +30,21 @@ Both settings default to off. Startup uses one per-user `UniDNS-PC` value under 
 ## DNS routing
 
 - The default shared queue applies to the whole adapter. Existing settings keep this behavior.
-- Under **DNS servers**, enable **Smart DNS for AI only** for selective routing. The queue handles ChatGPT, OpenAI, Claude, Anthropic, Gemini and their supported asset domains. Other names and failed AI lookups use Google or Cloudflare DNS over HTTPS. Choose their order separately for Wi-Fi and Ethernet. An empty queue in this mode compares the two public providers instead.
+- Under **Settings**, enable **Smart DNS for AI only** for selective routing. The queue handles ChatGPT, OpenAI, Claude, Anthropic, Gemini and their supported asset domains. Other names and failed AI lookups use Google or Cloudflare DNS over HTTPS. Choose their order separately for Wi-Fi and Ethernet. An empty queue in this mode compares the two public providers instead.
 - AI domain rules match the exact names and subdomains of `chatgpt.com`, `openai.com`, `oaistatic.com`, `oaiusercontent.com`, `claude.ai`, `claude.com`, `anthropic.com` and `gemini.google.com`. Gemini also includes five exact Google API hosts (Robin, proactive backend, Assistant S3, Assistant frontend and generative language). Other Google apps may share these names.
 - **DNS for Gemini** can pin the Gemini website and API lookups to one queue member. This excludes Gemini from shared scoring and tests its page only through the pin. A failed pinned query uses public fallback in selective mode. In all-domain mode it fails instead of contacting another provider. Removing the host clears the pin.
 - **DNS test** checks the three website names on each eligible provider without HTTPS page requests or changing priorities. A dash means Gemini is pinned elsewhere.
 
 ## Website performance
 
-**Automatically choose DNS by site response** is on by default. To avoid periodic site checks, turn it off on the Connection screen before connecting. The DNS health checks still run. Provider choice applies to the current session. Your saved provider order stays intact.
+**Automatic DNS selection** is on by default. To avoid periodic site checks, turn it off on Home. The DNS health checks still run. Provider choice applies to the current session. Your saved provider order stays intact.
 
-- On connection with automatic checks enabled, or when you press **Check sites**, UniDNS requests IPv4 records for the three sites from each configured provider. It sends an HTTPS GET to a public address returned by that provider. Each site has four seconds including DNS. Up to four providers are tested at once.
+- On connection with automatic checks enabled, or when you press **Refresh**, UniDNS requests IPv4 records for the three sites from each configured provider. It sends an HTTPS GET to a public address returned by that provider. Each site has four seconds including DNS. Up to four providers are tested at once.
 - The check reads up to 128 KiB of decompressed HTML per page in memory. It uses no cookies or credentials, follows no redirects and runs no scripts. Neither page contents nor redirect targets are saved. Diagnostics include the HTTP code, timing and a short result such as `region`, `redirect`, `blocked` or `empty`.
 - A candidate page must return HTTP 200 with some HTML text and no recognized restriction, challenge or error message. The check looks for common English and Russian messages. Redirects (including login redirects), empty 204 replies and fast denials give no credit. Hover over a cell for the HTTP code and separate DNS and HTTPS times.
 - UniDNS ranks providers by candidate page count, then by the number under 2.5 seconds, then by the total time for candidate pages only. A speed-only switch requires both 500 ms and 20% aggregate improvement. If no provider has a candidate, the current DNS stays active.
-- The active server and any distinct Gemini pin refresh every two minutes. All servers refresh every five minutes. The dashboard counts down to the next check and full comparison. Each row shows its own local completion time. Timings are approximate. Zero candidate pages trigger a full comparison immediately. A partial failure or slowdown triggers one after two consecutive rounds. Other rows retain their previous results between full checks. Backups without any candidate pages are tried last during DNS failover.
-- **Manual choice**. While connected, click a highlighted provider name in the results table to use it for the shared queue. Providers need at least one HTTP reply to be selectable. Automatic site checks pause until **Check sites**, a new session or a DNS failover. DNS health checks and recovery keep running. This does not reorder the saved queue.
+- By default, the active server and any distinct Gemini pin refresh every two minutes. All servers refresh every five minutes. The dashboard counts down to the next check and full comparison. Each row shows its own local completion time. Timings are approximate. Zero candidate pages trigger a full comparison immediately. A partial failure or slowdown triggers one after two consecutive rounds. Other rows retain their previous results between full checks. Backups without any candidate pages are tried last during DNS failover.
+- **Manual choice**. While connected, click a highlighted provider name in the results table to use it for the shared queue. Providers need at least one HTTP reply to be selectable. Automatic site checks pause until **Refresh**, a new session or a DNS failover. DNS health checks and recovery keep running. This does not reorder the saved queue.
 - On a switch, UniDNS clears its answer cache and asks Windows to flush its resolver cache. Already open connections and browser caches may still use the old route. Reopen the site if necessary.
 - Checks measure the response to a short request. They cannot verify account access, throughput, streaming quality or whether a model will answer. A restriction rendered by JavaScript, shown after sign-in or outside the sampled text can go undetected. A login redirect or a challenge may also work in your browser despite a failed probe.
 

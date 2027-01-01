@@ -215,6 +215,13 @@ static class Tests
         var pages=Row("two.example",(200,547),(403,234),(200,469));
         Check(quick.Good==1 && pages.Good==2 && ProviderScore.Best(quick,[pages])==pages &&
             ProviderScore.Best(pages,[quick])==pages,"redirect and quick denial cannot beat two pages");
+        var now=DateTimeOffset.Now;
+        Check(ProviderScore.Alternative([quick,pages],quick.Sites[0],"",now,1)==pages &&
+            ProviderScore.Alternative([quick,pages],quick.Sites[0],"",now.AddMinutes(6),1)==null &&
+            ProviderScore.Alternative([quick,pages],quick.Sites[1],"",now,1)==null &&
+            ProviderScore.Alternative([quick,pages],quick.Sites[2],"",now,1)==null &&
+            ProviderScore.Alternative([quick,pages],pages.Sites[2],"two.example",now,1)==null,
+            "only recommend a fresh improvement for the affected unpinned website");
         Check(quick.Cost==375 && Row("other.example",(204,20),(403,70),(302,35)).Good==0,
             "exclude failed and empty replies from timing");
         var blocked=new ProviderScore("other.example",[new("other.example","claude.ai",200,10,5,"region")]);
@@ -271,6 +278,7 @@ static class Tests
         Check(!auto.Choose("other.example") && !auto.Choose("one.example"),"reject unknown or unresponsive manual target");
         Check(auto.Choose("two.example") && auto.ManualChoice,"manually choose another responding resolver");
         await auto.Review(true,default);
+        Check(auto.History[0] is { Reason:SwitchReason.Manual, To:"two.example" },"manual change history");
         Check(auto.Snapshot().Smart=="two.example","automatic comparison respects manual choice");
         await auto.Review(true,default,userRequested:true);
         Check(auto.Snapshot().Smart=="three.example" && !auto.ManualChoice,"explicit check resumes selection");
@@ -299,6 +307,9 @@ static class Tests
     static async Task ParityTests()
     {
         var schedule=new ReviewSchedule().After(0,true);
+        Check(new ReviewSchedule().After(0,true,0)==new ReviewSchedule(60000,180000) &&
+            new ReviewSchedule().After(0,true,2)==new ReviewSchedule(300000,900000) &&
+            new ReviewSchedule().After(0,true,42)==schedule,"adjustable comparison cadence");
         Check(schedule.Next==120000 && schedule.All==300000,"active and full deadlines");
         schedule=schedule.After(schedule.Active,false).After(240000,false);
         Check(schedule.Next==300000 && schedule.After(300000,true).Next==420000,"partial checks cannot postpone the queue");

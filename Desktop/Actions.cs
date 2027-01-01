@@ -36,13 +36,14 @@ internal sealed partial class MainWindow
 
     string ConnectionNotice()
     {
+        var minutes=ReviewSchedule.Minutes(prefs.ReviewSpeed);
         string mode=prefs.AiOnly ? T("Use Smart DNS for AI and public DNS (Cloudflare or Google) for other sites and fallback? An empty queue uses only public DNS.",
             "Использовать Smart DNS для ИИ, а публичный DNS (Cloudflare или Google) для остальных сайтов и резерва? При пустой очереди все запросы пойдут на публичный DNS.") :
             T("Use this queue for Windows DNS on the main adapter?", "Использовать эту очередь для DNS Windows на основном адаптере?");
         return mode+T("\nProviders see domains and may proxy connections. Windows DNS returns during outages or on disconnect. Closing the window keeps UniDNS in the tray.",
             "\nПровайдеры видят домены и могут перенаправлять соединения. При сбое или отключении вернётся DNS Windows. Закрытие окна свернёт UniDNS в трей.")
-            +(prefs.AutoQuality?T("\nSite checks run every 2 minutes and compare all servers every 5 minutes.",
-                "\nПроверки сайтов проходят каждые 2 минуты, сравнение всех серверов каждые 5 минут."):"")
+            +(prefs.AutoQuality?T($"\nSite checks (minutes)   Active DNS {minutes.Active}  /  All servers {minutes.All}",
+                $"\nИнтервалы проверки в минутах   Активный DNS {minutes.Active}  /  Все серверы {minutes.All}"):"")
             +(prefs.GeminiHost!=""?"\nGemini · "+prefs.GeminiHost:"")
             +"\n\n"+string.Join("  →  ",prefs.Hosts);
     }
@@ -53,7 +54,7 @@ internal sealed partial class MainWindow
         cancel?.Dispose();
         cancel = new();
         var token = cancel.Token;
-        session = new(journal);
+        session = new(journal) { AutoQuality=prefs.AutoQuality };
         var current = session;
         preview=[];
         work = Task.Run(() => current.Run(prefs.Copy(),token));
@@ -133,15 +134,21 @@ internal sealed partial class MainWindow
         Render();
     }
 
-    void Servers(Panel main)
+    StackPanel Editor(Panel main)
     {
         if (Running)
         {
-            var stop = Btn(T("Disconnect","Отключить"),async () => await Stop(),Soft,Mint);
-            Add(Line(main,stop),Label(T("Disconnect to edit settings.","Для изменения настроек отключи UniDNS."),14,Warn));
+            var stop=Btn(T("Disconnect","Отключить"),async () => await Stop(),Soft,Mint);
+            Add(Line(main,stop,14),Label(T("Disconnect to edit DNS settings.","Для изменения настроек DNS отключи UniDNS."),14,Warn));
         }
-        var content = editor = Stack(main);
-        content.IsEnabled = !Running && !busy;
+        var content=editor=Stack(main);
+        content.IsEnabled=!Running && !busy;
+        return content;
+    }
+
+    void Settings(Panel main)
+    {
+        var content=Editor(main);
         var routing=PanelCard(content,Running?12:0);
         Add(routing,Label(T("DNS routing","Маршрутизация DNS"),18,Text,true));
         var mode=Add(Stack(routing,10),new CheckBox { Content=T("Smart DNS for AI only","Smart DNS только для ИИ"),
@@ -181,6 +188,26 @@ internal sealed partial class MainWindow
                 pick.Margin=new Thickness(0,8,7,0); Add(pins,pick);
             }
         }
+        var timing=PanelCard(content);
+        Add(timing,Label(T("Website check intervals","Интервалы проверки сайтов"),18,Text,true));
+        Add(Stack(timing,5),Label(T("Active DNS / all servers in minutes. Shorter intervals use more data.",
+            "Активный DNS / все серверы в минутах. Частые проверки расходуют больше трафика."),14,Muted));
+        var optionsRow=Stack(timing,12,true);
+        for (int i=0;i<3;i++)
+        {
+            int speed=i;
+            bool selected=speed==prefs.ReviewSpeed;
+            var m=ReviewSchedule.Minutes(speed);
+            Add(optionsRow,Space(Btn($"{m.Active}  /  {m.All}",()=>{ prefs.ReviewSpeed=speed; Changed(); },
+                selected?Lavender:Soft,selected?Ink:Text),i==0?0:8)).MinWidth=88;
+        }
+        StartupPanel(main);
+    }
+
+    void Servers(Panel main)
+    {
+        QualityPanel(main);
+        var content=Editor(main);
         var smart = PanelCard(content);
         Add(smart,Label(T("Smart DNS queue","Очередь Smart DNS") + $"   {prefs.Hosts.Count}/8",18,Text,true));
         Add(Stack(smart,9),Label(T("The first available server starts the session. Site checks can switch it. Keep only providers you trust.",
@@ -246,6 +273,9 @@ internal sealed partial class MainWindow
         var summary=PanelCard(main,0);
         Add(summary,Label(T("Session statistics","Статистика сеанса"),18,Text,true));
         stats=Add(Stack(summary,10),Label("",14,Muted));
+        var changes=PanelCard(main);
+        Add(changes,Label(T("Recent DNS changes","Последние смены DNS"),18,Text,true));
+        changeList=Add(Stack(changes,10),Label("",14,Muted));
         var logs=PanelCard(main);
         Add(logs,Label(T("Diagnostic log","Журнал диагностики"),18,Text,true));
         Add(Stack(logs,8),Label(T("In memory for this session. Recording stops after 10 minutes. Export before exiting. Review the file before sharing.",
@@ -273,6 +303,9 @@ internal sealed partial class MainWindow
 
     void UpdateLogs(Stats? s)
     {
+        var changes=session?.History ?? [];
+        changeList.Text=changes.Length==0?T("No changes this session","В этом сеансе смен не было"):
+            string.Join("\n",changes.Select(x=>$"{x.At.LocalDateTime:T}    {ChangeTitle(x)}    {x.From}  →  {x.To}"));
         stats.Text=s==null ? T("Connect to start collecting statistics.","Подключись, чтобы увидеть статистику.") :
             T($"DNS replies   {s.Requests-s.Errors}/{s.Requests}     Errors   {s.Errors}     Average   {s.Ms} ms\nCache hits   {s.Hits}     Merged   {s.Merged}     Switches   {s.Switches}",
               $"Ответы DNS   {s.Requests-s.Errors}/{s.Requests}     Ошибки   {s.Errors}     В среднем   {s.Ms} мс\nИз кеша   {s.Hits}     Объединено   {s.Merged}     Смены   {s.Switches}") +
@@ -302,9 +335,16 @@ internal sealed partial class MainWindow
         foreach (bool ru in new[]{false,true})
         {
             prefs=new Preferences { Russian=ru,Light=light,AiOnly=light };
-            for (page=0;page<3;page++) { Render(); UpdateLayout(); }
+            for (page=0;page<Pages.Length;page++) { Render(); UpdateLayout(); }
             preview=prefs.Hosts.Select(h=>new ProviderScore(h,Preferences.Sites.Select(site=>new SiteSample(h,site,200,150,355,site=="claude.ai"?"region":null)).ToArray())).ToArray();
             page=0; Render(); UpdateLayout();
+            if (results.Children.Count!=3) throw new InvalidOperationException("Website rows missing");
+            OpenDetail(1);
+            UpdateLayout();
+            if (results.Children.Count==0) throw new InvalidOperationException("Error details missing");
+            Navigate(1);
+            UpdateLayout();
+            if (results.Children.Count==0) throw new InvalidOperationException("Comparison table missing");
             preview=[];
             prefs.Hosts.Clear();
             page=0; Render(); UpdateLayout();

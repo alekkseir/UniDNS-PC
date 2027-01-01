@@ -8,6 +8,7 @@ namespace UniDNS;
 public sealed record Preferences
 {
     public bool AutoQuality { get; set; } = true;
+    public int ReviewSpeed { get; set; } = 1;
     public bool Light { get; set; }
     public bool AiOnly { get; set; }
     public bool GoogleWifi { get; set; }
@@ -43,7 +44,7 @@ public sealed record Preferences
     public Preferences Copy()
     {
         var hosts=Hosts.Select(Normalize).Distinct().Take(8).ToList();
-        return this with { Hosts=hosts, GeminiHost=hosts.Contains(GeminiHost) ? GeminiHost : "" };
+        return this with { ReviewSpeed=ReviewSpeed is >=0 and <=2 ? ReviewSpeed : 1, Hosts=hosts, GeminiHost=hosts.Contains(GeminiHost) ? GeminiHost : "" };
     }
 }
 
@@ -60,7 +61,7 @@ public sealed class Journal
             lines.Clear();
             domains = names;
             until = Environment.TickCount64 + 600000;
-            Log($"START UniDNS-PC=0.3.4-alpha domains={names}");
+            Log($"START UniDNS-PC=0.4.0-alpha domains={names}");
         }
     }
     public void Stop() { lock (lines) { Log("STOP"); until = 0; } }
@@ -127,6 +128,8 @@ public sealed class Recovery
     }
 }
 
+public enum SwitchReason { Failover, Comparison, Manual }
+public record SwitchRecord(string From, string To, SwitchReason Reason, DateTimeOffset At);
 public record Outcome(string Server, byte[] Data, Reply Reply, bool Cached = false);
 public record Stats(long Requests, long Errors, long Hits, long Merged, long Switches, long Ms,
     string Smart, string[] Ratings);
@@ -264,7 +267,10 @@ public sealed partial class Engine : IDisposable
         }
     }
 
-    void Publish(long observed, string server)
+    readonly Queue<SwitchRecord> history = new();
+    public SwitchRecord[] History { get { lock (gate) return history.Reverse().ToArray(); } }
+
+    void Publish(long observed, string server, SwitchReason reason=SwitchReason.Failover)
     {
         lock (gate)
         {
@@ -273,7 +279,9 @@ public sealed partial class Engine : IDisposable
             if (selected!=null)
             {
                 switches++;
-                journal.Log($"SWITCH from={Label(selected)} to={Label(server)}");
+                history.Enqueue(new(selected,server,reason,DateTimeOffset.Now));
+                if (history.Count>20) history.Dequeue();
+                journal.Log($"SWITCH from={Label(selected)} to={Label(server)} reason={reason}");
             }
             cache.Clear();
             manualChoice=false;

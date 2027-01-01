@@ -18,6 +18,8 @@ internal sealed class Session(Journal log)
     int requested;
     volatile Task? reviewing;
     public bool Reviewing => Volatile.Read(ref requested)!=0 || reviewing is { IsCompleted:false };
+    public SwitchRecord[] History => engine?.History ?? [];
+    public volatile bool AutoQuality;
     public bool ManualChoice => engine?.ManualChoice==true;
     public void Choose(string server)
     {
@@ -120,11 +122,11 @@ internal sealed class Session(Journal log)
                             bool manual=Interlocked.Exchange(ref requested,0)!=0;
                             bool changed=switches!=reviewedSwitches;
                             long start=Environment.TickCount64;
-                            if (manual || prefs.AutoQuality && !engine.ManualChoice && (changed || start>=schedule.Next))
+                            if (manual || AutoQuality && !engine.ManualChoice && (changed || start>=schedule.Next))
                             {
                                 reviewedSwitches=switches;
                                 bool full=manual || start>=schedule.All;
-                                schedule=schedule.After(start,full);
+                                schedule=schedule.After(start,full,prefs.ReviewSpeed);
                                 reviewing=CheckSites(engine,full,manual,token);
                             }
                         }
